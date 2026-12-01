@@ -423,7 +423,6 @@ final class ToastView: NSView {
 enum Toast {
     static var panel: NSPanel? = nil
     static var timer: Timer? = nil
-    static var lastChecked: Date? = nil
 
     static func show(_ title: String, _ body: String, ms: Int = 4500, error: Bool = false) {
         Toast.panel?.orderOut(nil)
@@ -2286,6 +2285,7 @@ enum Updater {
     static var folder: URL! = nil
     static var checking = false
     static var timer: Timer? = nil
+    static var lastChecked: Date? = nil
 
     static var pendingFile: URL { return folder.appendingPathComponent("update-pending.txt") }
     static var logFile: URL { return folder.appendingPathComponent("update.log") }
