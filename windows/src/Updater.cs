@@ -60,7 +60,16 @@ namespace SnapNote
             ThreadPool.QueueUserWorkItem(delegate
             {
                 Release r = null; string err = null;
-                try { r = Latest(); } catch (Exception ex) { err = ex.Message; Log("check failed: " + ex.Message); }
+                bool none = false;
+                try { r = Latest(); }
+                catch (Exception ex)
+                {
+                    // 404: the repository has no published release yet, so there is nothing newer.
+                    WebException wex = ex as WebException;
+                    HttpWebResponse hr = wex != null ? wex.Response as HttpWebResponse : null;
+                    if (hr != null && hr.StatusCode == HttpStatusCode.NotFound) none = true;
+                    else { err = ex.Message; Log("check failed: " + ex.Message); }
+                }
                 ui.BeginInvoke((MethodInvoker)delegate
                 {
                     checking = false;
@@ -71,6 +80,7 @@ namespace SnapNote
                         return;
                     }
                     LastChecked = DateTime.Now;
+                    if (none) r = null;
                     bool newer = r != null && Compare(r.Version, Program.Version) > 0;
                     bool wasNew = Available == null || (newer && Available.Version != r.Version);
                     Available = newer ? r : null;

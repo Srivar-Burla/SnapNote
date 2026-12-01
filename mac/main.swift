@@ -2390,9 +2390,18 @@ enum Updater {
                 r.zipURL = j["zipball_url"] as? String ?? ""
                 if !r.version.isEmpty && !r.zipURL.isEmpty { rel = r }
             }
-            if rel == nil { log("check failed: " + (err?.localizedDescription ?? "HTTP \((resp as? HTTPURLResponse)?.statusCode ?? 0)")) }
+            // 404: the repository has no published release yet, so there is nothing newer.
+            let none = rel == nil && (resp as? HTTPURLResponse)?.statusCode == 404
+            if rel == nil && !none { log("check failed: " + (err?.localizedDescription ?? "HTTP \((resp as? HTTPURLResponse)?.statusCode ?? 0)")) }
             DispatchQueue.main.async {
                 checking = false
+                if none {
+                    lastChecked = Date()
+                    available = nil
+                    onChange?()
+                    if manual { Toast.show("SnapNote is up to date", "You have the newest version, \(appVersion).", ms: 4500) }
+                    return
+                }
                 guard let r = rel else {
                     onChange?()
                     if manual { Toast.show("Could not check for updates", "GitHub didn't answer. Check your internet connection and try again.", ms: 6000, error: true) }
