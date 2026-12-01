@@ -9,7 +9,9 @@
 cd "$(dirname "$0")" || exit 1
 DIR="$(pwd)"
 
-fail() { echo; echo "[!] $1"; echo "    See README.md."; read -n 1 -s -r -p "Press any key to close."; exit 1; }
+# SNAPNOTE_UNATTENDED=1 is set when SnapNote updates itself: no Terminal prompts then.
+pause() { [ -n "$SNAPNOTE_UNATTENDED" ] || read -n 1 -s -r -p "$1"; }
+fail() { echo; echo "[!] $1"; echo "    See README.md."; pause "Press any key to close."; exit 1; }
 
 echo
 echo "=== SnapNote setup ==="
@@ -18,7 +20,7 @@ echo
 # Apple's Swift compiler comes with the Command Line Tools.
 if ! xcrun --find swiftc >/dev/null 2>&1; then
   echo "Apple's Command Line Tools are needed to build SnapNote (a one-time, free install from Apple)."
-  xcode-select --install 2>/dev/null
+  [ -n "$SNAPNOTE_UNATTENDED" ] || xcode-select --install 2>/dev/null
   fail "Finish the Command Line Tools install in the window that opened, then run this setup again."
 fi
 xcrun swiftc --version 2>&1 | head -1
@@ -47,8 +49,8 @@ cat > "$APP/Contents/Info.plist" <<'PLIST'
   <key>CFBundleName</key><string>SnapNote</string>
   <key>CFBundleDisplayName</key><string>SnapNote</string>
   <key>CFBundleIdentifier</key><string>local.linework.snapnote</string>
-  <key>CFBundleVersion</key><string>0.2</string>
-  <key>CFBundleShortVersionString</key><string>0.2</string>
+  <key>CFBundleVersion</key><string>0.4</string>
+  <key>CFBundleShortVersionString</key><string>0.4</string>
   <key>CFBundlePackageType</key><string>APPL</string>
   <key>CFBundleExecutable</key><string>SnapNote</string>
   <key>CFBundleIconFile</key><string>AppIcon</string>
@@ -65,6 +67,10 @@ codesign --force --sign - --identifier local.linework.snapnote "$APP" >/dev/null
 # no longer matches it (that shows up as a black capture). Clear SnapNote's own entries so macOS asks afresh.
 tccutil reset ScreenCapture local.linework.snapnote >/dev/null 2>&1
 tccutil reset Accessibility local.linework.snapnote >/dev/null 2>&1
+# Remove window state saved by older builds; it was encrypted with a Keychain key and made macOS ask for the
+# Keychain password after each rebuild. SnapNote 0.3 and later save no window state.
+rm -rf "$HOME/Library/Saved Application State/local.linework.snapnote.savedState" 2>/dev/null
+defaults write local.linework.snapnote NSQuitAlwaysKeepsWindows -bool false 2>/dev/null
 # Files from a downloaded zip are quarantined; clear that for this folder only.
 xattr -dr com.apple.quarantine "$DIR" 2>/dev/null
 touch "$APP"
@@ -77,5 +83,5 @@ echo "SnapNote lives in the menu bar (crop-marks icon). Press Control+Shift+S to
 echo "The first time, macOS asks to allow Screen Recording: allow it, then quit SnapNote"
 echo "from its menu bar icon and open SnapNote.app again. README.md has the full checklist."
 echo
-read -n 1 -s -r -p "Press any key to close."
+pause "Press any key to close."
 echo

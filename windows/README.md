@@ -56,6 +56,12 @@ Chat apps can't reliably take an image and text from the clipboard at once, so a
 
 If the text ever lands *instead of* the image, raise `SmartPasteDelayMs` in settings.ini (try 700). To turn the trick off, set `SmartPaste=false`; image and text then go on the clipboard together.
 
+## Updates
+
+SnapNote checks GitHub for a newer version shortly after it starts and every few hours. When there is one, a card tells you, and the tray menu shows **Update to 0.x...** in place of **Check for updates**. Click it to see what's new, then **Update now**: SnapNote downloads the new version, swaps the files in this folder, runs setup.bat again (no window) and starts again, all in about 10 seconds. Your settings.ini and saved notes stay as they are. If the build fails, the previous version is put back and started, and `update.log` in this folder says what happened.
+
+To stop the automatic checks, set `CheckForUpdates=false` in settings.ini. **Check for updates** in the menu still works.
+
 ## Settings
 
 Tray icon → right-click → **Edit settings** opens `settings.ini`: hotkey, SmartPaste timing, default colour, theme (auto/light/dark), where Save puts files (`SaveFolder`, empty = Pictures\SnapNote) and whether every copy is also saved (`AlsoSaveOnCopy`). After editing, quit from the tray menu and start the app again.

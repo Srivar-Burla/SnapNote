@@ -9,7 +9,7 @@ import ImageIO
 import ApplicationServices
 import ScreenCaptureKit
 
-let appVersion = "0.2"
+let appVersion = "0.4"
 let tagline = "Snap it, mark it, share it with AI or save it."
 
 // MARK: - Colours and fonts (Linework tokens)
@@ -124,6 +124,7 @@ final class Settings {
     var alsoSaveOnCopy = false
     var animations = true
     var showInDock = false
+    var checkForUpdates = true
 
     static let defaultText = """
 # SnapNote settings. After editing: menu bar icon > Quit SnapNote, then open SnapNote.app again.
@@ -166,6 +167,10 @@ ShowInDock=false
 # They are also off when "Reduce motion" is on in System Settings > Accessibility > Display.
 Animations=true
 
+# true = SnapNote looks for a newer version on GitHub now and then and offers it in the menu bar menu.
+# false = it only looks when you choose "Check for updates".
+CheckForUpdates=true
+
 """
 
     init(url: URL) {
@@ -196,6 +201,7 @@ Animations=true
             case "alsosaveoncopy": alsoSaveOnCopy = Settings.bool(v, false)
             case "animations": animations = Settings.bool(v, true)
             case "showindock": showInDock = Settings.bool(v, false)
+            case "checkforupdates": checkForUpdates = Settings.bool(v, true)
             default: break
             }
         }
@@ -426,6 +432,7 @@ enum Toast {
         let vf = scr.visibleFrame
         let p = NSPanel(contentRect: NSRect(x: vf.maxX - w - 16, y: vf.maxY - h - 16, width: w, height: h),
                         styleMask: [.borderless, .nonactivatingPanel], backing: .buffered, defer: false)
+        p.isRestorable = false
         p.level = .statusBar
         p.isOpaque = false
         p.backgroundColor = .clear
@@ -495,6 +502,7 @@ enum Fx {
         let card = CGSize(width: max(8, CGFloat(img.width) * z / 2), height: max(8, CGFloat(img.height) * z / 2))
 
         let p = NSPanel(contentRect: area, styleMask: [.borderless, .nonactivatingPanel], backing: .buffered, defer: false)
+        p.isRestorable = false
         p.isOpaque = false
         p.backgroundColor = .clear
         p.hasShadow = false
@@ -1706,6 +1714,8 @@ final class CanvasView: NSView {
 
 final class EditorWindow: NSWindow {
     override var canBecomeKey: Bool { return true }
+    // No window restoration: macOS would encrypt the saved state with a Keychain key (see AppController).
+    override var isRestorable: Bool { get { return false } set {} }
 }
 
 final class TopBar: NSView {
@@ -2111,6 +2121,7 @@ final class Editor: NSObject, NSWindowDelegate {
 final class OverlayWindow: NSWindow {
     override var canBecomeKey: Bool { return true }
     override var canBecomeMain: Bool { return true }
+    override var isRestorable: Bool { get { return false } set {} }
 }
 
 final class OverlayView: NSView {
@@ -2254,6 +2265,369 @@ enum Log {
     }
 }
 
+// MARK: - Updates (GitHub Releases)
+//
+// SnapNote asks GitHub for the newest release of the SnapNote repository. "Update now" downloads that
+// release's source, swaps main.swift and the setup files in this folder, runs "Set up SnapNote.command"
+// without a Terminal window, and opens the new SnapNote. settings.ini and saved notes are never touched.
+// If the build fails, the previous files and app are put back. update.log in the folder records each step.
+
+struct Release {
+    var version = "", tag = "", notes = "", pageURL = "", zipURL = ""
+}
+
+enum Updater {
+    static let repo = "Srivar-Burla/SnapNote"
+    static var available: Release? = nil
+    static var onChange: (() -> Void)? = nil
+    static var folder: URL! = nil
+    static var checking = false
+    static var timer: Timer? = nil
+
+    static var pendingFile: URL { return folder.appendingPathComponent("update-pending.txt") }
+    static var logFile: URL { return folder.appendingPathComponent("update.log") }
+
+    static func log(_ line: String) {
+        let f = DateFormatter()
+        f.dateFormat = "yyyy-MM-dd HH:mm:ss"
+        let text = f.string(from: Date()) + "  SnapNote \(appVersion): " + line + "\n"
+        if let h = try? FileHandle(forWritingTo: logFile) {
+            h.seekToEndOfFile(); h.write(text.data(using: .utf8)!); h.closeFile()
+        } else {
+            try? text.write(to: logFile, atomically: true, encoding: .utf8)
+        }
+    }
+
+    // Automatic checks: shortly after launch, then every 6 hours.
+    static func start(folder: URL, auto: Bool) {
+        Updater.folder = folder
+        reportLastUpdate()
+        guard auto else { return }
+        DispatchQueue.main.asyncAfter(deadline: .now() + 8) { check(manual: false) }
+        let t = Timer(timeInterval: 6 * 60 * 60, repeats: true) { _ in check(manual: false) }
+        RunLoop.main.add(t, forMode: .common)
+        timer = t
+    }
+
+    static func clean(_ tag: String) -> String {
+        var t = tag.trimmingCharacters(in: .whitespaces)
+        if t.lowercased().hasPrefix("v") { t.removeFirst() }
+        if let i = t.firstIndex(where: { $0 == "-" || $0 == "+" || $0 == " " }) { t = String(t[..<i]) }
+        return t
+    }
+
+    static func compare(_ a: String, _ b: String) -> Int {
+        let x = clean(a).split(separator: ".").map { Int($0) ?? 0 }
+        let y = clean(b).split(separator: ".").map { Int($0) ?? 0 }
+        for i in 0..<max(x.count, y.count) {
+            let p = i < x.count ? x[i] : 0, q = i < y.count ? y[i] : 0
+            if p != q { return p < q ? -1 : 1 }
+        }
+        return 0
+    }
+
+    static func request(_ url: URL) -> URLRequest {
+        var r = URLRequest(url: url, cachePolicy: .reloadIgnoringLocalCacheData, timeoutInterval: 30)
+        r.setValue("SnapNote-Updater", forHTTPHeaderField: "User-Agent")
+        r.setValue("application/vnd.github+json", forHTTPHeaderField: "Accept")
+        return r
+    }
+
+    // manual = the person chose "Check for updates", so always say what happened.
+    static func check(manual: Bool) {
+        if checking { return }
+        checking = true
+        let url = URL(string: "https://api.github.com/repos/\(repo)/releases/latest")!
+        URLSession.shared.dataTask(with: request(url)) { data, resp, err in
+            var rel: Release? = nil
+            if let d = data, (resp as? HTTPURLResponse)?.statusCode == 200,
+               let j = (try? JSONSerialization.jsonObject(with: d)) as? [String: Any] {
+                var r = Release()
+                r.tag = j["tag_name"] as? String ?? ""
+                r.version = clean(r.tag)
+                r.notes = j["body"] as? String ?? ""
+                r.pageURL = j["html_url"] as? String ?? ""
+                r.zipURL = j["zipball_url"] as? String ?? ""
+                if !r.version.isEmpty && !r.zipURL.isEmpty { rel = r }
+            }
+            if rel == nil { log("check failed: " + (err?.localizedDescription ?? "HTTP \((resp as? HTTPURLResponse)?.statusCode ?? 0)")) }
+            DispatchQueue.main.async {
+                checking = false
+                guard let r = rel else {
+                    if manual { Toast.show("Could not check for updates", "GitHub didn't answer. Check your internet connection and try again.", ms: 6000, error: true) }
+                    return
+                }
+                let newer = compare(r.version, appVersion) > 0
+                let wasNew = available == nil || (newer && available!.version != r.version)
+                available = newer ? r : nil
+                onChange?()
+                if newer && manual { UpdateWindow.open(r) }
+                else if newer && wasNew {
+                    Toast.show("SnapNote \(r.version) is available", "Click the SnapNote icon in the menu bar and choose Update to install it.", ms: 9000)
+                } else if manual {
+                    Toast.show("SnapNote is up to date", "You have the newest version, \(appVersion).", ms: 4500)
+                }
+            }
+        }.resume()
+    }
+
+    // After a restart, say whether the update went in.
+    static func reportLastUpdate() {
+        guard let want = try? String(contentsOf: pendingFile, encoding: .utf8) else { return }
+        try? FileManager.default.removeItem(at: pendingFile)
+        if compare(appVersion, want) >= 0 {
+            Toast.show("Updated to SnapNote \(appVersion)",
+                       "If capture shows only your wallpaper, allow SnapNote again under Privacy & Security > Screen & System Audio Recording, then reopen it.", ms: 12000)
+        } else {
+            Toast.show("The update didn't finish", "SnapNote \(appVersion) is still installed. update.log in the SnapNote folder says why.", ms: 10000, error: true)
+        }
+    }
+
+    static func run(_ tool: String, _ args: [String]) -> Int32 {
+        let p = Process()
+        p.executableURL = URL(fileURLWithPath: tool)
+        p.arguments = args
+        p.standardOutput = FileHandle.nullDevice
+        p.standardError = FileHandle.nullDevice
+        do { try p.run() } catch { return -1 }
+        p.waitUntilExit()
+        return p.terminationStatus
+    }
+
+    // Download and unpack the release, then hand over to a script that waits for SnapNote to quit,
+    // swaps the files and rebuilds. progress and done run on the main thread; done(nil) = about to quit.
+    static func install(_ r: Release, progress: @escaping (String) -> Void, done: @escaping (String?) -> Void) {
+        let app = Bundle.main.bundleURL
+        let dir = app.deletingLastPathComponent()
+        guard FileManager.default.isWritableFile(atPath: dir.path),
+              FileManager.default.fileExists(atPath: dir.appendingPathComponent("Set up SnapNote.command").path) else {
+            done("SnapNote can only update itself when it runs from its own folder (the one with \"Set up SnapNote.command\"). Update by hand this time.")
+            return
+        }
+        let f = DateFormatter(); f.dateFormat = "HHmmss"
+        let work = FileManager.default.temporaryDirectory.appendingPathComponent("SnapNote-update-\(r.version)-\(f.string(from: Date()))")
+        try? FileManager.default.createDirectory(at: work, withIntermediateDirectories: true)
+        progress("Downloading SnapNote \(r.version) ...")
+        URLSession.shared.downloadTask(with: request(URL(string: r.zipURL)!)) { tmp, resp, err in
+            func fail(_ why: String) {
+                log("install failed: " + why)
+                DispatchQueue.main.async { done("The download didn't work (\(why)). Nothing was changed. Try again later.") }
+            }
+            guard let tmp = tmp, (resp as? HTTPURLResponse)?.statusCode == 200 else {
+                fail(err?.localizedDescription ?? "HTTP \((resp as? HTTPURLResponse)?.statusCode ?? 0)"); return
+            }
+            let zip = work.appendingPathComponent("source.zip")
+            do { try FileManager.default.moveItem(at: tmp, to: zip) } catch { fail("could not save it"); return }
+            DispatchQueue.main.async { progress("Unpacking ...") }
+            let src = work.appendingPathComponent("src")
+            guard run("/usr/bin/ditto", ["-x", "-k", zip.path, src.path]) == 0 else { fail("could not unzip it"); return }
+            let tops = (try? FileManager.default.contentsOfDirectory(at: src, includingPropertiesForKeys: nil)) ?? []
+            guard let mac = tops.map({ $0.appendingPathComponent("mac") }).first(where: {
+                FileManager.default.fileExists(atPath: $0.appendingPathComponent("main.swift").path) &&
+                FileManager.default.fileExists(atPath: $0.appendingPathComponent("Set up SnapNote.command").path)
+            }) else { fail("it has no mac/main.swift"); return }
+
+            let script = work.appendingPathComponent("update.sh")
+            let text = scriptText(dir: dir.path, new: mac.path, bak: work.appendingPathComponent("backup").path,
+                                  pid: ProcessInfo.processInfo.processIdentifier)
+            do {
+                try text.write(to: script, atomically: true, encoding: .utf8)
+                try r.version.write(to: pendingFile, atomically: true, encoding: .utf8)
+            } catch { fail("could not write the installer"); return }
+            log("downloaded \(r.tag) to \(work.path)")
+
+            DispatchQueue.main.async {
+                // Start the installer detached, so it keeps running after SnapNote quits.
+                let p = Process()
+                p.executableURL = URL(fileURLWithPath: "/bin/bash")
+                p.arguments = ["-c", "nohup /bin/bash \"$0\" >/dev/null 2>&1 &", script.path]
+                p.standardOutput = FileHandle.nullDevice
+                p.standardError = FileHandle.nullDevice
+                do { try p.run() } catch {
+                    try? FileManager.default.removeItem(at: pendingFile)
+                    done("SnapNote couldn't start the installer. Nothing was changed.")
+                    return
+                }
+                progress("Building the new version. SnapNote will reopen in about 30 seconds ...")
+                done(nil)
+            }
+        }.resume()
+    }
+
+    static func q(_ s: String) -> String { return "'" + s.replacingOccurrences(of: "'", with: "'\\''") + "'" }
+
+    static func scriptText(dir: String, new: String, bak: String, pid: Int32) -> String {
+        return """
+#!/bin/bash
+# SnapNote updater: waits for SnapNote to quit, swaps the files, rebuilds, reopens.
+DIR=\(q(dir))
+NEW=\(q(new))
+BAK=\(q(bak))
+exec >>"$DIR/update.log" 2>&1
+echo "$(date '+%Y-%m-%d %H:%M:%S')  installer: waiting for SnapNote to quit"
+n=0
+while kill -0 \(pid) 2>/dev/null; do
+  n=$((n+1)); [ $n -ge 60 ] && kill -9 \(pid) 2>/dev/null
+  sleep 0.5
+done
+FILES=("main.swift" "Set up SnapNote.command" "AppIcon.icns" "README.md" "app.png" "SnapNote.app")
+mkdir -p "$BAK"
+for f in "${FILES[@]}"; do [ -e "$DIR/$f" ] && cp -Rp "$DIR/$f" "$BAK/"; done
+restore() {
+  echo "$(date '+%Y-%m-%d %H:%M:%S')  installer: the update failed, putting the previous version back"
+  for f in "${FILES[@]}"; do [ -e "$BAK/$f" ] && { rm -rf "$DIR/$f"; cp -Rp "$BAK/$f" "$DIR/"; }; done
+  open "$DIR/SnapNote.app"
+  exit 1
+}
+echo "copying the new files"
+for f in "$NEW"/*; do
+  name="$(basename "$f")"
+  [ "$name" = "settings.ini" ] && continue
+  rm -rf "$DIR/$name"; cp -Rp "$f" "$DIR/" || restore
+done
+chmod +x "$DIR/Set up SnapNote.command"
+echo "building"
+SNAPNOTE_UNATTENDED=1 /bin/bash "$DIR/Set up SnapNote.command" </dev/null || restore
+[ -x "$DIR/SnapNote.app/Contents/MacOS/SnapNote" ] || restore
+echo "$(date '+%Y-%m-%d %H:%M:%S')  installer: done"
+exit 0
+
+"""
+    }
+}
+
+final class UpdateWindowView: NSView {
+    var release = Release()
+    var status = "", isError = false
+    var notesRect = CGRect.zero
+    override var isFlipped: Bool { return true }
+    override var mouseDownCanMoveWindow: Bool { return true }
+    override func draw(_ dirtyRect: NSRect) {
+        Theme.surface.setFill(); bounds.fill()
+        drawLogo(CGRect(x: 24, y: 34, width: 32, height: 32), ring: Theme.dark)
+        drawText("SnapNote \(release.version) is ready", at: CGPoint(x: 68, y: 32), font: Fonts.sans(17, medium: true), color: Theme.ink)
+        drawText("You have \(appVersion). Updating takes about 30 seconds.", at: CGPoint(x: 68, y: 56), font: Fonts.sans(13), color: Theme.inkMuted)
+        drawText("WHAT'S NEW", at: CGPoint(x: 24, y: 94), font: Fonts.mono(11), color: Theme.inkFaint)
+        Theme.sunken.setFill()
+        NSBezierPath(roundedRect: notesRect, xRadius: 8, yRadius: 8).fill()
+        let line = status.isEmpty
+            ? "macOS will ask you to allow Screen Recording again after the update, because SnapNote is rebuilt on this Mac. Your settings and saved notes stay as they are."
+            : status
+        let attrs: [NSAttributedString.Key: Any] = [.font: Fonts.sans(12), .foregroundColor: isError ? Theme.danger : Theme.inkMuted]
+        (line as NSString).draw(with: CGRect(x: 24, y: notesRect.maxY + 14, width: bounds.width - 48, height: 48),
+                                options: [.usesLineFragmentOrigin], attributes: attrs, context: nil)
+    }
+}
+
+final class UpdateWindowFrame: NSWindow {
+    override var canBecomeKey: Bool { return true }
+    override var isRestorable: Bool { get { return false } set {} }
+    var onEscape: (() -> Void)? = nil
+    override func cancelOperation(_ sender: Any?) { onEscape?() }
+}
+
+final class UpdateWindow: NSObject, NSWindowDelegate {
+    static var current: UpdateWindow? = nil
+    let window: UpdateWindowFrame
+    let view = UpdateWindowView()
+    let update: LWButton, later: LWButton, page: LWButton
+    let release: Release
+    var busy = false
+
+    static func open(_ r: Release) {
+        if let c = current { NSApp.activate(ignoringOtherApps: true); c.window.makeKeyAndOrderFront(nil); return }
+        let w = UpdateWindow(r)
+        current = w
+        NSApp.activate(ignoringOtherApps: true)
+        w.window.center()
+        w.window.makeKeyAndOrderFront(nil)
+    }
+
+    init(_ r: Release) {
+        release = r
+        let W: CGFloat = 460, H: CGFloat = 420
+        window = UpdateWindowFrame(contentRect: NSRect(x: 0, y: 0, width: W, height: H),
+                                   styleMask: [.titled, .closable, .fullSizeContentView], backing: .buffered, defer: false)
+        update = LWButton("Update now", kind: .primary)
+        later = LWButton("Later", kind: .secondary)
+        page = LWButton("Release page", kind: .ghost)
+        super.init()
+        window.isRestorable = false
+        window.titlebarAppearsTransparent = true
+        window.titleVisibility = .hidden
+        window.title = "Update SnapNote"
+        window.isMovableByWindowBackground = true
+        window.isReleasedWhenClosed = false
+        window.appearance = NSAppearance(named: Theme.dark ? .darkAqua : .aqua)
+        window.backgroundColor = Theme.surface
+        window.level = .floating
+        window.collectionBehavior = [.moveToActiveSpace]
+        window.delegate = self
+        window.onEscape = { [weak self] in if !(self?.busy ?? true) { self?.window.close() } }
+
+        view.frame = NSRect(x: 0, y: 0, width: W, height: H)
+        view.release = r
+        view.notesRect = CGRect(x: 24, y: 114, width: W - 48, height: 176)
+        window.contentView = view
+
+        let scroll = NSScrollView(frame: view.notesRect.insetBy(dx: 10, dy: 10))
+        scroll.drawsBackground = false
+        scroll.hasVerticalScroller = true
+        scroll.borderType = .noBorder
+        scroll.autohidesScrollers = true
+        let tv = NSTextView(frame: NSRect(origin: .zero, size: scroll.contentSize))
+        tv.isEditable = false
+        tv.isSelectable = true
+        tv.drawsBackground = false
+        tv.textContainerInset = NSSize(width: 2, height: 2)
+        tv.autoresizingMask = [.width]
+        let notes = r.notes.trimmingCharacters(in: .whitespacesAndNewlines)
+        tv.textStorage?.setAttributedString(NSAttributedString(string: notes.isEmpty ? "No notes for this release." : notes,
+            attributes: [.font: Fonts.sans(13), .foregroundColor: Theme.ink]))
+        scroll.documentView = tv
+        view.addSubview(scroll)
+
+        let by = H - 24 - 32
+        for b in [update, later, page] { view.addSubview(b) }
+        update.frame = NSRect(x: W - 24 - update.preferredWidth, y: by, width: update.preferredWidth, height: 32)
+        later.frame = NSRect(x: update.frame.minX - 8 - later.preferredWidth, y: by, width: later.preferredWidth, height: 32)
+        page.frame = NSRect(x: 14, y: by, width: page.preferredWidth, height: 32)
+        update.action = { [weak self] in self?.start() }
+        later.action = { [weak self] in self?.window.close() }
+        page.action = { [weak self] in
+            if let s = self, let u = URL(string: s.release.pageURL) { NSWorkspace.shared.open(u) }
+        }
+    }
+
+    func windowShouldClose(_ sender: NSWindow) -> Bool { return !busy }
+    func windowWillClose(_ notification: Notification) { UpdateWindow.current = nil }
+
+    func start() {
+        if busy { return }
+        busy = true
+        view.isError = false
+        update.enabled = false; later.enabled = false
+        Updater.install(release, progress: { [weak self] p in
+            self?.view.status = p; self?.view.needsDisplay = true
+        }, done: { [weak self] err in
+            guard let s = self else { return }
+            if err == nil {
+                DispatchQueue.main.asyncAfter(deadline: .now() + 0.8) { SmartPaste.disarm(); NSApp.terminate(nil) }
+                return
+            }
+            s.busy = false
+            s.view.isError = true
+            s.view.status = err!
+            s.update.title = "Try again"
+            s.update.enabled = true; s.later.enabled = true
+            let W = s.view.bounds.width
+            s.update.frame = NSRect(x: W - 24 - s.update.preferredWidth, y: s.update.frame.minY, width: s.update.preferredWidth, height: 32)
+            s.later.frame.origin.x = s.update.frame.minX - 8 - s.later.preferredWidth
+            s.view.needsDisplay = true
+        })
+    }
+}
+
 // MARK: - Screen capture
 
 enum Capture {
@@ -2340,6 +2714,13 @@ final class AppController: NSObject, NSApplicationDelegate {
         return sup
     }
 
+    // SnapNote never restores windows. Without these, AppKit saves window state on quit and encrypts it
+    // with a key in the login Keychain ("Apple Persistent State Encryption"). The app is signed for this
+    // Mac only, so every rebuild looks like a new app to the Keychain and macOS asks for the password again.
+    func applicationSupportsSecureRestorableState(_ app: NSApplication) -> Bool { return true }
+    func application(_ app: NSApplication, shouldSaveSecureApplicationState coder: NSCoder) -> Bool { return false }
+    func application(_ app: NSApplication, shouldRestoreSecureApplicationState coder: NSCoder) -> Bool { return false }
+
     func applicationDidFinishLaunching(_ notification: Notification) {
         settings = Settings(url: folder.appendingPathComponent("settings.ini"))
         Log.url = folder.appendingPathComponent("snapnote.log")
@@ -2375,6 +2756,10 @@ final class AppController: NSObject, NSApplicationDelegate {
             Toast.show("SnapNote is running", "Press " + prettyHotkey(hotkeyText!) + " to capture. " + tagline, ms: 5000)
         }
         if !CGPreflightScreenCaptureAccess() { CGRequestScreenCaptureAccess() }
+
+        // Updates: a quiet check shortly after start and every few hours (CheckForUpdates in settings.ini).
+        Updater.onChange = { [weak self] in self?.buildStatusMenu() }
+        Updater.start(folder: folder, auto: settings.checkForUpdates)
     }
 
     func applicationShouldHandleReopen(_ sender: NSApplication, hasVisibleWindows flag: Bool) -> Bool {
@@ -2417,6 +2802,12 @@ final class AppController: NSObject, NSApplicationDelegate {
             m.addItem(it)
         }
         m.addItem(NSMenuItem.separator())
+        let up = NSMenuItem(title: Updater.available.map { "Update to \($0.version)\u{2026}" } ?? "Check for updates", action: #selector(updateMenu), keyEquivalent: "")
+        up.target = self
+        if Updater.available != nil {
+            up.attributedTitle = NSAttributedString(string: up.title, attributes: [.font: NSFont.systemFont(ofSize: NSFont.menuFont(ofSize: 0).pointSize, weight: .semibold)])
+        }
+        m.addItem(up)
         let q = NSMenuItem(title: "Quit SnapNote", action: #selector(quit), keyEquivalent: "")
         q.target = self
         m.addItem(q)
@@ -2469,6 +2860,9 @@ final class AppController: NSObject, NSApplicationDelegate {
         p.executableURL = URL(fileURLWithPath: "/usr/bin/open")
         p.arguments = ["-t", settings.url.path]
         try? p.run()
+    }
+    @objc func updateMenu() {
+        if let r = Updater.available { UpdateWindow.open(r) } else { Updater.check(manual: true) }
     }
     @objc func openFolder() { NSWorkspace.shared.open(folder) }
     @objc func quit() { SmartPaste.disarm(); NSApp.terminate(nil) }
@@ -2619,6 +3013,8 @@ final class AppController: NSObject, NSApplicationDelegate {
     }
 }
 
+// Turn off "reopen windows" for SnapNote so nothing is saved (or encrypted with a Keychain key) on quit.
+UserDefaults.standard.set(false, forKey: "NSQuitAlwaysKeepsWindows")
 let application = NSApplication.shared
 let controller = AppController()
 application.delegate = controller

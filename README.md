@@ -22,11 +22,14 @@ Small hairline animations (the marks draw themselves in, a paper plane on copy, 
 | Hotkey | Win+Shift+C | Control+Shift+S |
 | Status | tested on Windows 11 | tested on a Mac |
 
+SnapNote updates itself: when a new version is published on this repository's [Releases](https://github.com/Srivar-Burla/SnapNote/releases) page, the app offers it in its menu and installs it with one click. [RELEASING.md](RELEASING.md) explains how to publish one.
+
 Nothing is downloaded or installed beyond the compiler each system already has (or Apple's free Command Line Tools on a Mac). Each folder's README has setup steps.
 
 ## Layout
 
 ```
+RELEASING.md   how to publish an update the apps will offer
 windows/   src/*.cs, setup.bat, Run SnapNote.bat, Add/Remove from Startup.bat, README.md
 mac/       main.swift, Set up SnapNote.command, AppIcon.icns, README.md
 ```

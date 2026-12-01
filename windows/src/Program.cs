@@ -12,7 +12,7 @@ namespace SnapNote
 {
     static class Program
     {
-        public const string Version = "0.2";
+        public const string Version = "0.4";
         public static Settings Cfg;
         public static string Dir;
 
@@ -135,6 +135,12 @@ namespace SnapNote
             menu.Items.Add(new ToolStripMenuItem("Open saved notes", null, delegate { try { Directory.CreateDirectory(Program.SaveDir()); } catch { } OpenPath(Program.SaveDir()); }));
             menu.Items.Add(new ToolStripMenuItem("Open tool folder", null, delegate { OpenPath(Program.Dir); }));
             menu.Items.Add(new ToolStripSeparator());
+            updateItem = new ToolStripMenuItem("Check for updates", null, delegate
+            {
+                if (Updater.Available != null) UpdateDialog.Open(Updater.Available);
+                else Updater.Check(true);
+            });
+            menu.Items.Add(updateItem);
             menu.Items.Add(new ToolStripMenuItem("Quit SnapNote", null, delegate { Quit(); }));
             foreach (ToolStripItem it in menu.Items) it.Padding = new Padding(Ui.S(4), Ui.S(3), Ui.S(4), Ui.S(3));
 
@@ -157,6 +163,15 @@ namespace SnapNote
             tickTimer.Tick += delegate { tickTimer.Stop(); tray.Icon = restIcon; tray.Text = TrayText(); };
             SmartPaste.StateChanged += OnPasteState;
 
+            // Updates: a quiet check shortly after start and every few hours (CheckForUpdates in settings.ini).
+            Updater.QuitApp = Quit;
+            Updater.Changed += delegate
+            {
+                updateItem.Text = Updater.Available != null ? "Update to " + Updater.Available.Version + "..." : "Check for updates";
+                updateItem.Font = Updater.Available != null ? Ui.Medium(13) : Ui.Sans(13);
+            };
+            Updater.Init();
+
             if (hotkeyText == null)
                 Toast.Show("No hotkey available",
                     Program.Cfg.Hotkey + " and the backups are taken by other apps. Pick another in settings.ini, then restart. You can still click the tray icon to capture.", 12000, true);
@@ -175,6 +190,7 @@ namespace SnapNote
             }
         }
 
+        ToolStripMenuItem updateItem;
         readonly List<Icon> pulse = new List<Icon>();
         Icon restIcon, tickIcon;
         readonly System.Windows.Forms.Timer pulseTimer = new System.Windows.Forms.Timer(), tickTimer = new System.Windows.Forms.Timer();
@@ -375,6 +391,7 @@ namespace SnapNote
         public string SaveFolder = "";
         public bool AlsoSaveOnCopy = false;
         public bool Animations = true;
+        public bool CheckForUpdates = true;
 
         const string Default =
 @"# SnapNote settings. After editing: tray icon > Quit, then start the app again.
@@ -411,6 +428,10 @@ AlsoSaveOnCopy=false
 # Little line-drawing animations (paper plane, tray, drawn-in marks, waiting bubble). false = off.
 # They are also off when Windows animation effects are turned off.
 Animations=true
+
+# true = SnapNote looks for a newer version on GitHub now and then and offers it in the tray menu.
+# false = it only looks when you choose ""Check for updates"".
+CheckForUpdates=true
 ";
 
         public static Settings Load(string path)
@@ -442,6 +463,7 @@ Animations=true
                             case "savefolder": s.SaveFolder = v; break;
                             case "alsosaveoncopy": s.AlsoSaveOnCopy = Bool(v, false); break;
                             case "animations": s.Animations = Bool(v, true); break;
+                            case "checkforupdates": s.CheckForUpdates = Bool(v, true); break;
                         }
                     }
                     catch { }
