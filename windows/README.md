@@ -7,7 +7,7 @@ Take a screenshot, highlight the spots you care about, write a comment on each o
 ## Use it
 
 1. Start it: double-click **Run SnapNote.bat** the first time (it builds SnapNote.exe), then **SnapNote.exe**, which carries the SnapNote logo. It sits in the system tray as the logo: a black tile with crop marks and a red note bubble.
-   Opening SnapNote (or left-clicking the tray icon) shows the **SnapNote window**: a **Capture** button, your **recent snips** (click one to open it), and a **Settings** button (switches, the settings file and updates). A small line drawing at the top answers your pointer. Opening SnapNote never starts a capture by itself.
+   Opening SnapNote (or left-clicking the tray icon) shows the **SnapNote window**: a **Capture** button, your **recent snips** (click one to preview it), and a **Settings** button (switches, the settings file and updates). A small line drawing at the top answers your pointer. Opening SnapNote never starts a capture by itself.
 2. Click **Capture** in the SnapNote window, or press **Win+Shift+C** anywhere (it does exactly the same). The screen freezes.
    - **Drag** to select an area, **click** to grab the window under the cursor, **Enter** for the whole screen, **Esc** to cancel.
 3. In the editor:
@@ -57,9 +57,13 @@ Chat apps can't reliably take an image and text from the clipboard at once, so a
 
 If the text ever lands *instead of* the image, raise `SmartPasteDelayMs` in settings.ini (try 700). To turn the trick off, set `SmartPaste=false`; image and text then go on the clipboard together.
 
+## Previewing snips
+
+Click a snip under **Recent snips** to open it in SnapNote. It fits the window; click it (or press Space) to see it at 100% and drag to look around. Its note is underneath. From there you can **Copy** it with its note (one paste, like the editor), **Mark up** it again in the editor (what you copy or save becomes a new snip), show it in its folder, or delete it (it goes to the Recycle Bin, so you can get it back). Left and Right step through your snips; Esc closes.
+
 ## Updates
 
-SnapNote checks GitHub for a newer version shortly after it starts and every few hours. When there is one, a card tells you, and the tray menu shows **Update to 0.x...** in place of **Check for updates**. Click it to see what's new, then **Update now**: SnapNote downloads the new version, swaps the files in this folder, runs setup.bat again (no window) and starts again, all in about 10 seconds. Your settings.ini and saved notes stay as they are. If the build fails, the previous version is put back and started, and `update.log` in this folder says what happened.
+SnapNote checks GitHub for a newer version shortly after it starts, every few hours, and when you open the SnapNote window. When there is one, it tells you without being asked: a notice in the corner (click it to see what's new), and the update card the next time you open the SnapNote window. It reminds you at most once a day, and the tray menu shows **Update to 0.x...** in place of **Check for updates**. Click it to see what's new, then **Update now**: SnapNote downloads the new version, swaps the files in this folder, runs setup.bat again (no window) and starts again, all in about 10 seconds. Your settings.ini and saved notes stay as they are. If the build fails, the previous version is put back and started, and `update.log` in this folder says what happened.
 
 To stop the automatic checks, set `CheckForUpdates=false` in settings.ini. **Check for updates** in the menu still works.
 

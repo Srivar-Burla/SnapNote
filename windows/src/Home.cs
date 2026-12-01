@@ -22,7 +22,7 @@ namespace SnapNote
         readonly Snips snips;
         readonly Panel scroller;
 
-        const int HeaderH = 64, HeroH = 250;
+        const int HeaderH = 64, HeroH = 230, MaxW = 1080;
 
         public static void Open()
         {
@@ -33,6 +33,8 @@ namespace SnapNote
             current.Activate();
             try { Native.SetForegroundWindow(current.Handle); } catch { }
             current.figure.DropIn();
+            Updater.ShowCardOnce();
+            Updater.CheckIfStale();
         }
 
         public static bool IsOpen { get { return current != null && !current.IsDisposed && current.Visible; } }
@@ -75,6 +77,8 @@ namespace SnapNote
             Controls.Add(updateChip);
 
             openFolder = Small("Open folder", LwButton.Kinds.Ghost);
+            openFolder.Icon = Preview.IconFolder;
+            openFolder.Size = new Size(openFolder.PreferredWidth(), Ui.S(28));
             openFolder.Click += delegate { try { Directory.CreateDirectory(Program.SaveDir()); } catch { } OpenPath(Program.SaveDir()); };
             Controls.Add(openFolder);
 
@@ -86,7 +90,7 @@ namespace SnapNote
             scroller.AutoScroll = true;
             scroller.BackColor = Theme.Surface;
             snips = new Snips();
-            snips.Open += delegate (string p) { OpenPath(p); };
+            snips.Open += delegate (string p) { Preview.Open(snips.Paths(), p); };
             scroller.Controls.Add(snips);
             Controls.Add(scroller);
 
@@ -125,21 +129,30 @@ namespace SnapNote
             DoLayout();
         }
 
+        // Everything sits in one centred column (at most MaxW wide), so a big or maximised window
+        // doesn't strand the content in a corner. The snips grid fills the column's width.
+        int ColX { get { return Math.Max(Ui.S(32), (ClientSize.Width - Ui.S(MaxW)) / 2); } }
+        int ColW { get { return ClientSize.Width - 2 * ColX; } }
+
         void DoLayout()
         {
             if (scroller == null) return;
-            int W = ClientSize.Width, H = ClientSize.Height, pad = Ui.S(28), hh = Ui.S(HeaderH);
-            settingsBtn.Location = new Point(W - pad - settingsBtn.Width, (hh - settingsBtn.Height) / 2);
+            int H = ClientSize.Height, cx = ColX, cw = ColW, hh = Ui.S(HeaderH);
+            settingsBtn.Location = new Point(cx + cw - settingsBtn.Width, (hh - settingsBtn.Height) / 2);
             updateChip.Location = new Point(settingsBtn.Left - Ui.S(8) - updateChip.Width, settingsBtn.Top);
 
-            int fw = Math.Min(Ui.S(400), Math.Max(0, W / 2 - pad)), fh = Ui.S(HeroH) - Ui.S(20);
-            figure.Bounds = new Rectangle(W - pad - fw, hh + Ui.S(10), fw, fh);
+            // Hero: words and Capture on the left, the figure on the right, both inside the column
+            int fw = Math.Min(Ui.S(380), Math.Max(0, (int)(cw * 0.45f))), fh = Ui.S(HeroH) - Ui.S(16);
+            figure.Bounds = new Rectangle(cx + cw - fw, hh + Ui.S(8), fw, fh);
             figure.Visible = fw > Ui.S(180);
-            capture.Location = new Point(pad, hh + Ui.S(128));
+            capture.Location = new Point(cx, hh + Ui.S(118));
 
-            int listTop = hh + Ui.S(HeroH) + Ui.S(48);
-            openFolder.Location = new Point(W - pad - openFolder.Width + Ui.S(8), listTop - Ui.S(38));
-            scroller.Bounds = new Rectangle(pad - Ui.S(4), listTop, W - 2 * pad + Ui.S(8), Math.Max(Ui.S(40), H - listTop));
+            // Recent snips: the folder button sits in the section's own header row, next to its title
+            int listTop = hh + Ui.S(HeroH) + Ui.S(44);
+            int rs = TextRenderer.MeasureText("RECENT SNIPS", Ui.Mono(11), Size.Empty, Ui.TextFlags).Width
+                + (snips.Count > 0 ? TextRenderer.MeasureText(snips.Count.ToString(), Ui.Mono(11), Size.Empty, Ui.TextFlags).Width + Ui.S(8) : 0);
+            openFolder.Location = new Point(cx + rs + Ui.S(14), listTop - Ui.S(40));
+            scroller.Bounds = new Rectangle(cx - Ui.S(4), listTop, cw + Ui.S(8), Math.Max(Ui.S(40), H - listTop));
             snips.Width = scroller.Width - SystemInformation.VerticalScrollBarWidth - 2;
             snips.Relayout();
             Invalidate();
@@ -190,7 +203,7 @@ namespace SnapNote
             Graphics g = e.Graphics;
             g.Clear(Theme.Surface);
             g.SmoothingMode = SmoothingMode.AntiAlias;
-            int W = ClientSize.Width, hh = Ui.S(HeaderH), pad = Ui.S(28);
+            int W = ClientSize.Width, hh = Ui.S(HeaderH), pad = ColX;
 
             // Header: logo, name, version; Settings sits on the right
             Logo.Draw(g, new RectangleF(pad, (hh - Ui.S(26)) / 2f, Ui.S(26), Ui.S(26)), 1f, false, Theme.Dark);
@@ -202,19 +215,19 @@ namespace SnapNote
             using (Pen p = new Pen(Theme.Line)) g.DrawLine(p, 0, hh - 1, W, hh - 1);
 
             // Hero
-            int x = pad, y = hh + Ui.S(40);
+            int x = pad, y = hh + Ui.S(34);
             TextRenderer.DrawText(g, "Snap it, mark it,", Ui.Medium(24), new Point(x, y), Theme.Ink, Theme.Surface, Ui.TextFlags);
             TextRenderer.DrawText(g, "share it with AI.", Ui.Medium(24), new Point(x, y + Ui.S(32)), Theme.InkMuted, Theme.Surface, Ui.TextFlags);
             if (HotkeyText != null)
                 TextRenderer.DrawText(g, "or press it anywhere", Ui.Sans(12), new Point(capture.Right + Ui.S(14), capture.Top + (capture.Height - Ui.S(16)) / 2), Theme.InkFaint, Theme.Surface, Ui.TextFlags);
 
             // Recent snips header
-            int ly = scroller.Top - Ui.S(32);
+            int ly = openFolder.Top + (openFolder.Height - TextRenderer.MeasureText("RECENT SNIPS", Ui.Mono(11), Size.Empty, Ui.TextFlags).Height) / 2;
             TextRenderer.DrawText(g, "RECENT SNIPS", Ui.Mono(11), new Point(x, ly), Theme.InkFaint, Theme.Surface, Ui.TextFlags);
             Size rs = TextRenderer.MeasureText("RECENT SNIPS", Ui.Mono(11), Size.Empty, Ui.TextFlags);
             if (snips.Count > 0)
                 TextRenderer.DrawText(g, snips.Count.ToString(), Ui.Mono(11), new Point(x + rs.Width + Ui.S(8), ly), Theme.InkMuted, Theme.Surface, Ui.TextFlags);
-            using (Pen p = new Pen(Theme.Line)) g.DrawLine(p, x, scroller.Top - Ui.S(8), W - pad, scroller.Top - Ui.S(8));
+            using (Pen p = new Pen(Theme.Line)) g.DrawLine(p, x, scroller.Top - Ui.S(8), x + ColW, scroller.Top - Ui.S(8));
         }
 
         // 16px crop-marks icon for the Capture button
@@ -606,7 +619,7 @@ namespace SnapNote
         }
     }
 
-    // Grid of past snips (the PNGs in the save folder), newest first. Click one to open it.
+    // Grid of past snips (the PNGs in the save folder), newest first. Click one to preview it in SnapNote.
     class Snips : Control
     {
         class Item { public string Png, Note; public DateTime When; public Bitmap Thumb; public bool Tried; }
@@ -617,6 +630,7 @@ namespace SnapNote
         int hover = -1, cols = 1, tileW, tileH;
         public event Action<string> Open;
         public int Count { get { return items.Count; } }
+        public List<string> Paths() { List<string> l = new List<string>(); foreach (Item it in items) l.Add(it.Png); return l; }
         const int Max = 200;
 
         public Snips()

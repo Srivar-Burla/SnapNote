@@ -14,14 +14,17 @@ namespace SnapNote
         readonly Timer timer = new Timer();
         Rectangle bodyRect;
 
-        public static void Show(string title, string body, int ms, bool error)
+        public static void Show(string title, string body, int ms, bool error) { Show(title, body, ms, error, null); }
+
+        // onClick: what clicking the card does (it always closes too).
+        public static void Show(string title, string body, int ms, bool error, Action onClick)
         {
             if (current != null && !current.IsDisposed) current.Close();
-            current = new Toast(title, body, ms, error);
+            current = new Toast(title, body, ms, error, onClick);
             current.Show();
         }
 
-        Toast(string title, string body, int ms, bool error)
+        Toast(string title, string body, int ms, bool error, Action onClick)
         {
             this.title = title; this.body = body; this.error = error;
             Rectangle wa = Screen.PrimaryScreen.WorkingArea;
@@ -44,7 +47,7 @@ namespace SnapNote
             timer.Interval = ms;
             timer.Tick += delegate { Close(); };
             timer.Start();
-            Click += delegate { Close(); };
+            Click += delegate { Close(); if (onClick != null) onClick(); };
         }
 
         protected override bool ShowWithoutActivation { get { return true; } }

@@ -12,7 +12,7 @@ namespace SnapNote
 {
     static class Program
     {
-        public const string Version = "0.4";
+        public const string Version = "0.5";
         public static Settings Cfg;
         public static string Dir;
 
@@ -184,6 +184,9 @@ namespace SnapNote
             Updater.Init();
             Home.HotkeyText = hotkeyText;
             Home.CaptureRequested = StartCapture;
+            Preview.MarkUpRequested = MarkUp;
+            Preview.Changed += Home.RefreshIfOpen;
+            Updater.Busy = delegate { return overlay != null || (editor != null && !editor.IsDisposed); };
 
             if (hotkeyText == null)
                 Toast.Show("No hotkey available",
@@ -259,6 +262,23 @@ namespace SnapNote
                 return;
             }
             Capture();
+        }
+
+        // "Mark up" in a snip's preview: the editor opens with that image; copying or saving makes a new snip.
+        void MarkUp(Bitmap bmp, Rectangle near)
+        {
+            if (overlay != null) { bmp.Dispose(); return; }
+            if (editor != null && !editor.IsDisposed) { bmp.Dispose(); editor.BringUp(); return; }
+            editor = new Editor(bmp, near);
+            editor.FormClosed += delegate
+            {
+                editor = null;
+                System.Windows.Forms.Timer t = new System.Windows.Forms.Timer();
+                t.Interval = 1200;
+                t.Tick += delegate { t.Stop(); t.Dispose(); Home.RefreshIfOpen(); };
+                t.Start();
+            };
+            editor.Show();
         }
 
         void BackHome()

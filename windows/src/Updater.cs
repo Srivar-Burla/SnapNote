@@ -43,7 +43,7 @@ namespace SnapNote
             ReportLastUpdate();
             if (!Program.Cfg.CheckForUpdates) return;
             System.Windows.Forms.Timer first = new System.Windows.Forms.Timer();
-            first.Interval = 8000;
+            first.Interval = 4000;
             first.Tick += delegate { first.Stop(); first.Dispose(); Check(false); };
             first.Start();
             daily = new System.Windows.Forms.Timer();
@@ -76,12 +76,43 @@ namespace SnapNote
                     Available = newer ? r : null;
                     if (Changed != null) Changed();
                     if (newer && manual) UpdateDialog.Open(r);
-                    else if (newer && wasNew)
-                        Toast.Show("SnapNote " + r.Version + " is available", "Open SnapNote from the tray icon and click Update to install it.", 9000, false);
+                    else if (newer && (wasNew || r.Version != notifiedVersion || DateTime.Now - notifiedAt > TimeSpan.FromHours(20)))
+                        Announce(r);
                     else if (manual)
                         Toast.Show("SnapNote is up to date", "You have the newest version, " + Program.Version + ".", 4500, false);
                 });
             });
+        }
+
+        // Tell the person about a new version without being asked: a card in the corner they can click,
+        // and the update card itself the next time the home window opens. Repeated at most once a day.
+        static string notifiedVersion, cardVersion;
+        static DateTime notifiedAt = DateTime.MinValue;
+        public static Func<bool> Busy;        // set by the tray app: true while capturing or editing
+
+        static void Announce(Release r)
+        {
+            notifiedVersion = r.Version;
+            notifiedAt = DateTime.Now;
+            if (Home.IsOpen && (Busy == null || !Busy())) { ShowCardOnce(); return; }
+            Toast.Show("SnapNote " + r.Version + " is ready", "Click here to see what's new and update. It takes about a minute.", 20000, false,
+                delegate { if (Available != null) { cardVersion = Available.Version; UpdateDialog.Open(Available); } });
+        }
+
+        // Called when the home window opens: shows the update card once per version.
+        public static void ShowCardOnce()
+        {
+            if (Available == null || cardVersion == Available.Version) return;
+            if (Busy != null && Busy()) return;
+            cardVersion = Available.Version;
+            UpdateDialog.Open(Available);
+        }
+
+        // Called when the home window opens: check again if the last check is over an hour old.
+        public static void CheckIfStale()
+        {
+            if (!Program.Cfg.CheckForUpdates || ui == null) return;
+            if (DateTime.Now - LastChecked > TimeSpan.FromHours(1)) Check(false);
         }
 
         static WebClient Client()

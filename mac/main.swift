@@ -9,7 +9,7 @@ import ImageIO
 import ApplicationServices
 import ScreenCaptureKit
 
-let appVersion = "0.4"
+let appVersion = "0.5"
 let tagline = "Snap it, mark it, share it with AI or save it."
 
 // MARK: - Colours and fonts (Linework tokens)
@@ -400,7 +400,14 @@ enum SmartPaste {
 
 final class ToastView: NSView {
     var title = "", body = "", isError = false
+    var onClick: (() -> Void)? = nil
     override var isFlipped: Bool { return true }
+    override func acceptsFirstMouse(for event: NSEvent?) -> Bool { return true }
+    override func mouseUp(with event: NSEvent) {
+        guard let a = onClick else { return }
+        Toast.hide(); a()
+    }
+    override func resetCursorRects() { if onClick != nil { addCursorRect(bounds, cursor: .pointingHand) } }
     override func draw(_ dirtyRect: NSRect) {
         let r = bounds.insetBy(dx: 0.5, dy: 0.5)
         let p = NSBezierPath(roundedRect: r, xRadius: 10, yRadius: 10)
@@ -424,7 +431,7 @@ enum Toast {
     static var panel: NSPanel? = nil
     static var timer: Timer? = nil
 
-    static func show(_ title: String, _ body: String, ms: Int = 4500, error: Bool = false) {
+    static func show(_ title: String, _ body: String, ms: Int = 4500, error: Bool = false, onClick: (() -> Void)? = nil) {
         Toast.panel?.orderOut(nil)
         let w: CGFloat = 340
         let bodyH = (body as NSString).boundingRect(with: NSSize(width: w - 54, height: 1000), options: [.usesLineFragmentOrigin],
@@ -441,7 +448,7 @@ enum Toast {
         p.hasShadow = true
         p.collectionBehavior = [.canJoinAllSpaces, .fullScreenAuxiliary]
         let v = ToastView(frame: NSRect(x: 0, y: 0, width: w, height: h))
-        v.title = title; v.body = body; v.isError = error
+        v.title = title; v.body = body; v.isError = error; v.onClick = onClick
         p.contentView = v
         p.orderFrontRegardless()
         Toast.panel = p
@@ -2305,11 +2312,41 @@ enum Updater {
     static func start(folder: URL, auto: Bool) {
         Updater.folder = folder
         reportLastUpdate()
+        autoCheck = auto
         guard auto else { return }
-        DispatchQueue.main.asyncAfter(deadline: .now() + 8) { check(manual: false) }
+        DispatchQueue.main.asyncAfter(deadline: .now() + 4) { check(manual: false) }
         let t = Timer(timeInterval: 6 * 60 * 60, repeats: true) { _ in check(manual: false) }
         RunLoop.main.add(t, forMode: .common)
         timer = t
+    }
+
+    // Tell the person about a new version without being asked: a card in the corner they can click,
+    // and the update card itself the next time the home window opens. Repeated at most once a day.
+    static var notifiedVersion = "", cardVersion = ""
+    static var notifiedAt = Date.distantPast
+    static var autoCheck = true
+    static var busy: (() -> Bool)? = nil      // set by the app: true while capturing or editing
+
+    static func announce(_ r: Release) {
+        notifiedVersion = r.version
+        notifiedAt = Date()
+        if HomeWindow.isOpen && !(busy?() ?? false) { showCardOnce(); return }
+        Toast.show("SnapNote \(r.version) is ready", "Click here to see what's new and update. It takes about a minute.", ms: 20000, onClick: {
+            if let a = Updater.available { Updater.cardVersion = a.version; UpdateWindow.open(a) }
+        })
+    }
+
+    // When the home window opens: show the update card once per version.
+    static func showCardOnce() {
+        guard let a = available, cardVersion != a.version, !(busy?() ?? false) else { return }
+        cardVersion = a.version
+        UpdateWindow.open(a)
+    }
+
+    // When the home window opens: check again if the last check is over an hour old.
+    static func checkIfStale() {
+        guard autoCheck, folder != nil else { return }
+        if Date().timeIntervalSince(lastChecked ?? .distantPast) > 3600 { check(manual: false) }
     }
 
     static func clean(_ tag: String) -> String {
@@ -2367,8 +2404,8 @@ enum Updater {
                 available = newer ? r : nil
                 onChange?()
                 if newer && manual { UpdateWindow.open(r) }
-                else if newer && wasNew {
-                    Toast.show("SnapNote \(r.version) is available", "Open SnapNote and click Update to install it, or use the menu bar icon.", ms: 9000)
+                else if newer && (wasNew || r.version != notifiedVersion || Date().timeIntervalSince(notifiedAt) > 20 * 3600) {
+                    announce(r)
                 } else if manual {
                     Toast.show("SnapNote is up to date", "You have the newest version, \(appVersion).", ms: 4500)
                 }
@@ -2638,6 +2675,364 @@ final class UpdateWindow: NSObject, NSWindowDelegate {
 // Opening SnapNote shows this window, never a capture. Capture button (the hotkey does the same thing),
 // past snips from the save folder, the main settings, and updates.
 
+// MARK: - Snip preview
+
+// In-app preview of a past snip: the image (fit, or 100% to scroll around), its note, and what you
+// can do with it. Left/Right step through the snips, in the same order as Recent snips.
+final class ImageViewer: NSView {
+    var img: CGImage? = nil { didSet { actual = false; needsDisplay = true; window?.invalidateCursorRects(for: self) } }
+    var px: CGFloat = 2                       // image pixels per point (the screen's scale when it was taken)
+    var actual = false
+    var off = CGPoint.zero                    // top-left of the image at 100%
+    private var downAt = CGPoint.zero, lastAt = CGPoint.zero, dragging = false
+    override var isFlipped: Bool { return true }
+
+    var pointSize: CGSize { guard let i = img else { return .zero }; return CGSize(width: CGFloat(i.width) / px, height: CGFloat(i.height) / px) }
+    var area: CGRect { return bounds.insetBy(dx: 20, dy: 20) }
+    var fitScale: CGFloat {
+        let s = pointSize
+        guard s.width > 0, s.height > 0 else { return 1 }
+        return min(1, min(area.width / s.width, area.height / s.height))
+    }
+    var canZoom: Bool { return img != nil && fitScale < 0.999 }
+
+    func fitRect() -> CGRect {
+        let s = pointSize, k = fitScale
+        let w = s.width * k, h = s.height * k
+        return CGRect(x: area.midX - w / 2, y: area.midY - h / 2, width: w, height: h)
+    }
+
+    func clamp() {
+        let s = pointSize
+        off.x = s.width <= bounds.width ? (bounds.width - s.width) / 2 : min(0, max(bounds.width - s.width, off.x))
+        off.y = s.height <= bounds.height ? (bounds.height - s.height) / 2 : min(0, max(bounds.height - s.height, off.y))
+    }
+
+    func toggle(at: CGPoint?) {
+        guard canZoom else { return }
+        let fit = fitRect()
+        actual.toggle()
+        if actual {
+            let a = at ?? CGPoint(x: fit.midX, y: fit.midY)
+            let u = (a.x - fit.minX) / fit.width, v = (a.y - fit.minY) / fit.height
+            let s = pointSize
+            off = CGPoint(x: a.x - u * s.width, y: a.y - v * s.height)
+            clamp()
+        }
+        needsDisplay = true
+        window?.invalidateCursorRects(for: self)
+    }
+
+    override func resetCursorRects() {
+        if canZoom { addCursorRect(bounds, cursor: actual ? .openHand : .pointingHand) }
+    }
+    override func setFrameSize(_ newSize: NSSize) {
+        super.setFrameSize(newSize)
+        if actual { if canZoom { clamp() } else { actual = false } }
+    }
+    override func mouseDown(with event: NSEvent) { downAt = convert(event.locationInWindow, from: nil); lastAt = downAt; dragging = false }
+    override func mouseDragged(with event: NSEvent) {
+        let p = convert(event.locationInWindow, from: nil)
+        guard actual else { return }
+        if !dragging && (abs(p.x - downAt.x) > 3 || abs(p.y - downAt.y) > 3) { dragging = true; NSCursor.closedHand.set() }
+        if dragging { off.x += p.x - lastAt.x; off.y += p.y - lastAt.y; clamp(); needsDisplay = true }
+        lastAt = p
+    }
+    override func mouseUp(with event: NSEvent) {
+        if !dragging { toggle(at: convert(event.locationInWindow, from: nil)) }
+        dragging = false
+        window?.invalidateCursorRects(for: self)
+    }
+    override func scrollWheel(with event: NSEvent) {
+        guard actual else { super.scrollWheel(with: event); return }
+        off.x += event.scrollingDeltaX * (event.hasPreciseScrollingDeltas ? 1 : 10)
+        off.y += event.scrollingDeltaY * (event.hasPreciseScrollingDeltas ? 1 : 10)
+        clamp(); needsDisplay = true
+    }
+
+    override func draw(_ dirtyRect: NSRect) {
+        Theme.sunken.setFill(); bounds.fill()
+        guard let i = img, let ctx = NSGraphicsContext.current?.cgContext else {
+            let t = "This snip can't be shown."
+            let s = textSize(t, Fonts.sans(13))
+            drawText(t, at: CGPoint(x: bounds.midX - s.width / 2, y: bounds.midY - s.height / 2), font: Fonts.sans(13), color: Theme.inkFaint)
+            return
+        }
+        let s = pointSize
+        let r = actual ? CGRect(x: off.x, y: off.y, width: s.width, height: s.height) : fitRect()
+        ctx.saveGState()
+        ctx.interpolationQuality = actual ? .none : .high
+        ctx.translateBy(x: r.minX, y: r.maxY); ctx.scaleBy(x: 1, y: -1)   // CGImage draws bottom-up
+        ctx.draw(i, in: CGRect(x: 0, y: 0, width: r.width, height: r.height))
+        ctx.restoreGState()
+        Theme.line.setStroke()
+        let b = NSBezierPath(rect: r.insetBy(dx: -0.5, dy: -0.5)); b.lineWidth = 1; b.stroke()
+
+        var z = actual ? "100%" : "\(Int((fitScale * 100).rounded()))%"
+        if canZoom { z += actual ? "  click to fit" : "  click to zoom" }
+        let f = Fonts.mono(11), zs = textSize(z, f)
+        let zr = CGRect(x: bounds.width - zs.width - 32, y: bounds.height - zs.height - 20, width: zs.width + 12, height: zs.height + 6)
+        let zp = NSBezierPath(roundedRect: zr, xRadius: 6, yRadius: 6)
+        Theme.surface.setFill(); zp.fill(); Theme.line.setStroke(); zp.lineWidth = 1; zp.stroke()
+        drawText(z, at: CGPoint(x: zr.minX + 6, y: zr.minY + 3), font: f, color: Theme.inkMuted)
+    }
+}
+
+final class PreviewWindow: NSObject, NSWindowDelegate {
+    static var current: PreviewWindow? = nil
+    static var onMarkUp: ((CGImage, CGFloat) -> Void)? = nil    // set by the app: opens the editor
+    static var onChange: (() -> Void)? = nil                    // a snip was deleted
+
+    let window: HomeWindowFrame
+    let root = FlippedView()
+    let viewer = ImageViewer()
+    let noteScroll = NSScrollView()
+    let noteView = NSTextView()
+    let prev: LWButton, next: LWButton, copy: LWButton, markUp: LWButton, showIn: LWButton, delete: LWButton
+    var paths: [URL] = []
+    var index = 0
+    var note: String? = nil
+    var when = Date()
+    static let headerH: CGFloat = 64, footerH: CGFloat = 104, top: CGFloat = 12
+
+    static func open(_ list: [URL], _ url: URL) {
+        guard !list.isEmpty else { return }
+        let p = current ?? PreviewWindow()
+        current = p
+        p.paths = list
+        p.index = list.firstIndex(of: url) ?? 0
+        p.showCurrent()
+        NSApp.activate(ignoringOtherApps: true)
+        if !p.window.isVisible { p.window.center() }
+        p.window.makeKeyAndOrderFront(nil)
+    }
+
+    override init() {
+        let vf = (NSScreen.main ?? NSScreen.screens[0]).visibleFrame
+        let W = min(1040, vf.width - 80), H = min(760, vf.height - 60)
+        window = HomeWindowFrame(contentRect: NSRect(x: 0, y: 0, width: W, height: H),
+                                 styleMask: [.titled, .closable, .miniaturizable, .resizable, .fullSizeContentView], backing: .buffered, defer: false)
+        prev = LWButton("", kind: .ghost)
+        next = LWButton("", kind: .ghost)
+        copy = LWButton("Copy", kind: .primary)
+        markUp = LWButton("Mark up", kind: .secondary)
+        showIn = LWButton("Show in Finder", kind: .ghost)
+        delete = LWButton("Move to Trash", kind: .ghost)
+        super.init()
+        window.isRestorable = false
+        window.title = "SnapNote"
+        window.titlebarAppearsTransparent = true
+        window.titleVisibility = .hidden
+        window.isReleasedWhenClosed = false
+        window.minSize = NSSize(width: 600, height: 440)
+        window.appearance = NSAppearance(named: Theme.dark ? .darkAqua : .aqua)
+        window.backgroundColor = Theme.surface
+        window.collectionBehavior = [.moveToActiveSpace]
+        window.delegate = self
+        window.onKey = { [weak self] e in
+            guard let s = self else { return false }
+            let cmd = e.modifierFlags.contains(.command)
+            let ch = e.charactersIgnoringModifiers?.lowercased() ?? ""
+            switch e.keyCode {
+            case 53: s.window.close(); return true                         // Esc
+            case 123, 116: s.step(-1); return true                         // Left, Page Up
+            case 124, 121: s.step(1); return true                          // Right, Page Down
+            case 49: s.viewer.toggle(at: nil); return true                 // Space
+            case 51 where cmd: s.doDelete(); return true                   // Cmd+Delete, like Finder
+            default: break
+            }
+            if cmd && ch == "c" && s.noteView.selectedRange().length == 0 { s.doCopy(); return true }
+            if cmd && ch == "e" { s.doMarkUp(); return true }
+            return false
+        }
+
+        root.paint = { [weak self] v in self?.paintRoot(v) }
+        root.onLayout = { [weak self] in self?.doLayout() }
+        window.contentView = root
+
+        prev.icon = { r, c in
+            let p = NSBezierPath(); let k = r.width / 16
+            p.move(to: CGPoint(x: r.minX + 10 * k, y: r.minY + 3.5 * k)); p.line(to: CGPoint(x: r.minX + 5.5 * k, y: r.minY + 8 * k)); p.line(to: CGPoint(x: r.minX + 10 * k, y: r.minY + 12.5 * k))
+            p.lineWidth = 1.25; p.lineCapStyle = .round; p.lineJoinStyle = .round; c.setStroke(); p.stroke()
+        }
+        next.icon = { r, c in
+            let p = NSBezierPath(); let k = r.width / 16
+            p.move(to: CGPoint(x: r.minX + 6 * k, y: r.minY + 3.5 * k)); p.line(to: CGPoint(x: r.minX + 10.5 * k, y: r.minY + 8 * k)); p.line(to: CGPoint(x: r.minX + 6 * k, y: r.minY + 12.5 * k))
+            p.lineWidth = 1.25; p.lineCapStyle = .round; p.lineJoinStyle = .round; c.setStroke(); p.stroke()
+        }
+        showIn.icon = { r, c in
+            let p = NSBezierPath(); let k = r.width / 16
+            func P(_ x: CGFloat, _ y: CGFloat) -> CGPoint { return CGPoint(x: r.minX + x * k, y: r.minY + y * k) }
+            p.move(to: P(2.5, 12.5)); p.line(to: P(2.5, 3.5)); p.line(to: P(6.5, 3.5)); p.line(to: P(8, 5.5)); p.line(to: P(13.5, 5.5)); p.line(to: P(13.5, 12.5)); p.close()
+            p.lineWidth = 1.25; p.lineCapStyle = .round; p.lineJoinStyle = .round; c.setStroke(); p.stroke()
+        }
+        delete.icon = { r, c in
+            let p = NSBezierPath(); let k = r.width / 16
+            func P(_ x: CGFloat, _ y: CGFloat) -> CGPoint { return CGPoint(x: r.minX + x * k, y: r.minY + y * k) }
+            p.move(to: P(2.5, 4.5)); p.line(to: P(13.5, 4.5))
+            p.move(to: P(6, 4.5)); p.line(to: P(6, 2.5)); p.line(to: P(10, 2.5)); p.line(to: P(10, 4.5))
+            p.move(to: P(4, 4.5)); p.line(to: P(4.8, 13.5)); p.line(to: P(11.2, 13.5)); p.line(to: P(12, 4.5))
+            p.move(to: P(6.8, 7)); p.line(to: P(6.8, 11)); p.move(to: P(9.2, 7)); p.line(to: P(9.2, 11))
+            p.lineWidth = 1.25; p.lineCapStyle = .round; p.lineJoinStyle = .round; c.setStroke(); p.stroke()
+        }
+        markUp.icon = iconArrow
+        copy.hint = "\u{2318}C"
+        prev.action = { [weak self] in self?.step(-1) }
+        next.action = { [weak self] in self?.step(1) }
+        copy.action = { [weak self] in self?.doCopy() }
+        markUp.action = { [weak self] in self?.doMarkUp() }
+        showIn.action = { [weak self] in
+            guard let s = self, s.index < s.paths.count else { return }
+            NSWorkspace.shared.activateFileViewerSelecting([s.paths[s.index]])
+        }
+        delete.action = { [weak self] in self?.doDelete() }
+
+        root.addSubview(viewer)
+        noteView.isEditable = false
+        noteView.isSelectable = true
+        noteView.drawsBackground = false
+        noteView.font = Fonts.sans(13)
+        noteView.textColor = Theme.ink
+        noteView.textContainerInset = .zero
+        noteView.textContainer?.lineFragmentPadding = 0
+        noteView.isVerticallyResizable = true
+        noteView.autoresizingMask = [.width]
+        noteScroll.documentView = noteView
+        noteScroll.drawsBackground = false
+        noteScroll.hasVerticalScroller = true
+        noteScroll.autohidesScrollers = true
+        noteScroll.borderType = .noBorder
+        root.addSubview(noteScroll)
+        for b in [prev, next, copy, markUp, showIn, delete] { root.addSubview(b) }
+    }
+
+    func windowDidResize(_ notification: Notification) { doLayout(); root.needsDisplay = true }
+    func windowWillClose(_ notification: Notification) {
+        viewer.img = nil
+        PreviewWindow.current = nil
+    }
+
+    func step(_ d: Int) {
+        let n = index + d
+        guard n >= 0 && n < paths.count else { return }
+        index = n
+        showCurrent()
+    }
+
+    func showCurrent() {
+        guard index < paths.count else { return }
+        let u = paths[index]
+        var image: CGImage? = nil
+        if let data = try? Data(contentsOf: u), let src = CGImageSourceCreateWithData(data as CFData, nil) {
+            image = CGImageSourceCreateImageAtIndex(src, 0, nil)
+        }
+        viewer.px = window.backingScaleFactor > 0 ? window.backingScaleFactor : 2
+        viewer.img = image
+        when = (try? u.resourceValues(forKeys: [.contentModificationDateKey]).contentModificationDate) ?? Date()
+        note = (try? String(contentsOf: u.deletingPathExtension().appendingPathExtension("txt"), encoding: .utf8))?
+            .trimmingCharacters(in: .whitespacesAndNewlines)
+        if note?.isEmpty ?? true { note = nil }
+        noteView.string = note ?? ""
+        noteScroll.isHidden = note == nil
+        prev.enabled = index > 0
+        next.enabled = index < paths.count - 1
+        window.title = "SnapNote: " + u.deletingPathExtension().lastPathComponent
+        doLayout()
+        root.needsDisplay = true
+    }
+
+    func doLayout() {
+        let W = root.bounds.width, H = root.bounds.height, pad: CGFloat = 24
+        let hh = PreviewWindow.headerH + PreviewWindow.top, fh = PreviewWindow.footerH
+        let by = PreviewWindow.top + (PreviewWindow.headerH - 32) / 2 - 6
+        next.frame = CGRect(x: W - pad - 32 + 6, y: by, width: 32, height: 32)
+        prev.frame = CGRect(x: next.frame.minX - 4 - 32, y: by, width: 32, height: 32)
+        viewer.frame = CGRect(x: pad, y: hh, width: max(60, W - 2 * pad), height: max(60, H - hh - fh))
+        let bh: CGFloat = 34, bY = H - fh + 18 + (fh - 18 - bh) / 2
+        copy.frame = CGRect(x: W - pad - copy.preferredWidth, y: bY, width: copy.preferredWidth, height: bh)
+        markUp.frame = CGRect(x: copy.frame.minX - 8 - markUp.preferredWidth, y: bY, width: markUp.preferredWidth, height: bh)
+        showIn.frame = CGRect(x: markUp.frame.minX - 8 - showIn.preferredWidth, y: bY, width: showIn.preferredWidth, height: bh)
+        delete.frame = CGRect(x: showIn.frame.minX - 4 - delete.preferredWidth, y: bY, width: delete.preferredWidth, height: bh)
+        let nr = delete.frame.minX - 20
+        noteScroll.frame = CGRect(x: pad, y: H - fh + 40, width: max(40, nr - pad), height: fh - 52)
+        noteView.frame = CGRect(x: 0, y: 0, width: noteScroll.contentSize.width, height: noteView.frame.height)
+        noteView.textContainer?.containerSize = NSSize(width: noteScroll.contentSize.width, height: .greatestFiniteMagnitude)
+    }
+
+    func paintRoot(_ v: NSView) {
+        Theme.surface.setFill(); v.bounds.fill()
+        let W = v.bounds.width, H = v.bounds.height, pad: CGFloat = 24, fh = PreviewWindow.footerH
+        let ty = PreviewWindow.top + (PreviewWindow.headerH - 20) / 2 - 6
+        let df = DateFormatter(), cal = Calendar.current
+        if cal.isDateInToday(when) { df.dateFormat = "'Today' HH:mm" }
+        else if cal.isDateInYesterday(when) { df.dateFormat = "'Yesterday' HH:mm" }
+        else { df.dateFormat = "d MMM yyyy, HH:mm" }
+        let title = df.string(from: when)
+        let tf = Fonts.sans(15, medium: true), ts = textSize(title, tf)
+        drawText(title, at: CGPoint(x: pad, y: ty), font: tf, color: Theme.ink)
+        if index < paths.count {
+            let ps = NSMutableParagraphStyle(); ps.lineBreakMode = .byTruncatingMiddle
+            let fx = pad + ts.width + 12
+            (paths[index].lastPathComponent as NSString).draw(with: CGRect(x: fx, y: ty + 3, width: max(0, prev.frame.minX - 90 - fx), height: 18),
+                options: [.usesLineFragmentOrigin], attributes: [.font: Fonts.mono(11), .foregroundColor: Theme.inkFaint, .paragraphStyle: ps], context: nil)
+        }
+        if paths.count > 1 {
+            let pos = "\(index + 1) of \(paths.count)"
+            let s = textSize(pos, Fonts.mono(11))
+            drawText(pos, at: CGPoint(x: prev.frame.minX - 10 - s.width, y: ty + 3), font: Fonts.mono(11), color: Theme.inkMuted)
+        }
+        Theme.line.setFill(); CGRect(x: 0, y: H - fh, width: W, height: 1).fill()
+        drawText("NOTE", at: CGPoint(x: pad, y: H - fh + 18), font: Fonts.mono(11), color: Theme.inkFaint)
+        if note == nil { drawText("No note with this snip.", at: CGPoint(x: pad, y: H - fh + 40), font: Fonts.sans(13), color: Theme.inkFaint) }
+    }
+
+    // Copy works like the editor's: image and note together, with one-paste when it's on.
+    func doCopy() {
+        guard let img = viewer.img, let s = HomeWindow.settings else { return }
+        var title = "", body = "", ok = true
+        if let n = note {
+            if s.smartPaste && Clip.put(img, text: nil) && SmartPaste.arm(n, delayMs: s.smartPasteDelayMs, timeoutSec: s.smartPasteTimeoutSec) {
+                title = "Ready to paste"
+                body = "Click your chat box and press \u{2318}V once. The screenshot goes in first, then the note."
+            } else {
+                ok = Clip.put(img, text: n)
+                title = "Copied"
+                body = "The image and its note are both on the clipboard. Some chat apps paste only one of them."
+            }
+        } else {
+            ok = Clip.put(img, text: nil)
+            title = "Screenshot copied"; body = "Paste it with \u{2318}V."
+        }
+        if ok { Toast.show(title, body, ms: 5000) } else { Toast.show("Could not copy", "Try again.", error: true) }
+    }
+
+    // Opens the snip in the editor; what you copy or save from there becomes a new snip.
+    func doMarkUp() {
+        guard let img = viewer.img else { return }
+        PreviewWindow.onMarkUp?(img, viewer.px)
+    }
+
+    // Moves the PNG and its note to the Trash (Put Back works), then shows the next snip.
+    func doDelete() {
+        guard index < paths.count else { return }
+        let u = paths[index]
+        let txt = u.deletingPathExtension().appendingPathExtension("txt")
+        do {
+            try FileManager.default.trashItem(at: u, resultingItemURL: nil)
+            if FileManager.default.fileExists(atPath: txt.path) { try? FileManager.default.trashItem(at: txt, resultingItemURL: nil) }
+        } catch {
+            Toast.show("Could not move to Trash", error.localizedDescription, error: true)
+            return
+        }
+        paths.remove(at: index)
+        PreviewWindow.onChange?()
+        Toast.show("Moved to the Trash", u.lastPathComponent, ms: 3500)
+        if paths.isEmpty { window.close(); return }
+        if index >= paths.count { index = paths.count - 1 }
+        showCurrent()
+    }
+}
+
 final class HomeWindowFrame: NSWindow {
     override var canBecomeKey: Bool { return true }
     override var isRestorable: Bool { get { return false } set {} }
@@ -2789,7 +3184,7 @@ final class HomeWindow: NSObject, NSWindowDelegate {
     let snips = SnipsView()
     let figure = SnipFigureView()
     let capture: LWButton, openFolder: LWButton, settingsBtn: LWButton, updateChip: LWButton, allow: LWButton
-    static let headerH: CGFloat = 64, heroH: CGFloat = 250, top: CGFloat = 12
+    static let headerH: CGFloat = 64, heroH: CGFloat = 230, top: CGFloat = 12
 
     static var isOpen: Bool { return current?.window.isVisible ?? false }
 
@@ -2802,6 +3197,8 @@ final class HomeWindow: NSObject, NSWindowDelegate {
         if !h.window.isVisible { h.window.center() }
         h.window.makeKeyAndOrderFront(nil)
         h.figure.dropIn()
+        Updater.showCardOnce()
+        Updater.checkIfStale()
     }
     static func hideForCapture() { current?.window.orderOut(nil) }
     static func refreshIfOpen() { if isOpen { current?.reload() } }
@@ -2865,6 +3262,12 @@ final class HomeWindow: NSObject, NSWindowDelegate {
             }
         }
         settingsBtn.action = { SettingsWindow.open() }
+        openFolder.icon = { r, c in
+            let p = NSBezierPath(); let k = r.width / 16
+            func P(_ x: CGFloat, _ y: CGFloat) -> CGPoint { return CGPoint(x: r.minX + x * k, y: r.minY + y * k) }
+            p.move(to: P(2.5, 12.5)); p.line(to: P(2.5, 3.5)); p.line(to: P(6.5, 3.5)); p.line(to: P(8, 5.5)); p.line(to: P(13.5, 5.5)); p.line(to: P(13.5, 12.5)); p.close()
+            p.lineWidth = 1.25; p.lineCapStyle = .round; p.lineJoinStyle = .round; c.setStroke(); p.stroke()
+        }
         updateChip.isHidden = true
         updateChip.action = { if let r = Updater.available { UpdateWindow.open(r) } }
         openFolder.action = {
@@ -2884,7 +3287,7 @@ final class HomeWindow: NSObject, NSWindowDelegate {
         scroll.autohidesScrollers = true
         scroll.borderType = .noBorder
         scroll.documentView = snips
-        snips.onOpen = { NSWorkspace.shared.open($0) }
+        snips.onOpen = { [weak self] u in PreviewWindow.open(self?.snips.items.map { $0.png } ?? [u], u) }
         root.addSubview(scroll)
 
         // The figure answers the pointer anywhere over the top part of the window.
@@ -2924,34 +3327,43 @@ final class HomeWindow: NSObject, NSWindowDelegate {
         HomeWindow.onCapture?()
     }
 
+    // Everything sits in one centred column (at most maxW wide), so a big or maximised window
+    // doesn't strand the content in a corner. The snips grid fills the column's width.
+    static let maxW: CGFloat = 1080
+    var colX: CGFloat { return max(32, (root.bounds.width - HomeWindow.maxW) / 2) }
+    var colW: CGFloat { return root.bounds.width - 2 * colX }
+
     func doLayout() {
-        let W = root.bounds.width, H = root.bounds.height, pad: CGFloat = 28
+        let H = root.bounds.height, cx = colX, cw = colW
         let hh = HomeWindow.headerH + HomeWindow.top
         let by = HomeWindow.top + (HomeWindow.headerH - 30) / 2 - 6
-        settingsBtn.frame = CGRect(x: W - pad - settingsBtn.preferredWidth, y: by, width: settingsBtn.preferredWidth, height: 30)
+        settingsBtn.frame = CGRect(x: cx + cw - settingsBtn.preferredWidth, y: by, width: settingsBtn.preferredWidth, height: 30)
         updateChip.frame = CGRect(x: settingsBtn.frame.minX - 8 - updateChip.preferredWidth, y: by, width: updateChip.preferredWidth, height: 30)
 
-        let fw = min(400, max(0, W / 2 - pad))
-        figure.frame = CGRect(x: W - pad - fw, y: hh + 10, width: fw, height: HomeWindow.heroH - 20)
+        // Hero: words and Capture on the left, the figure on the right, both inside the column
+        let fw = min(380, max(0, cw * 0.45))
+        figure.frame = CGRect(x: cx + cw - fw, y: hh + 8, width: fw, height: HomeWindow.heroH - 16)
         figure.isHidden = fw < 180
-        capture.frame = CGRect(x: pad, y: hh + 128, width: capture.preferredWidth + 8, height: 40)
+        capture.frame = CGRect(x: cx, y: hh + 118, width: capture.preferredWidth + 8, height: 40)
         let granted = CGPreflightScreenCaptureAccess()
         allow.isHidden = granted
-        allow.frame = CGRect(x: pad, y: capture.frame.maxY + 14, width: allow.preferredWidth, height: 30)
+        allow.frame = CGRect(x: cx, y: capture.frame.maxY + 14, width: allow.preferredWidth, height: 30)
 
-        let listTop = hh + HomeWindow.heroH + 48
-        openFolder.frame = CGRect(x: W - pad - openFolder.preferredWidth + 8, y: listTop - 38, width: openFolder.preferredWidth, height: 30)
-        scroll.frame = CGRect(x: pad - 4, y: listTop, width: W - 2 * pad + 8, height: max(40, H - listTop))
+        // Recent snips: the folder button sits in the section's own header row, next to its title
+        let listTop = hh + HomeWindow.heroH + 44
+        let rs = textSize("RECENT SNIPS", Fonts.mono(11)).width + (snips.items.isEmpty ? 0 : textSize("\(snips.items.count)", Fonts.mono(11)).width + 8)
+        openFolder.frame = CGRect(x: cx + rs + 14, y: listTop - 40, width: openFolder.preferredWidth, height: 28)
+        scroll.frame = CGRect(x: cx - 4, y: listTop, width: cw + 8, height: max(40, H - listTop))
         snips.frame.size.width = scroll.contentSize.width
         snips.relayout()
     }
 
     func paintRoot(_ v: NSView) {
         Theme.surface.setFill(); v.bounds.fill()
-        let W = v.bounds.width, pad: CGFloat = 28
+        let W = v.bounds.width, pad = colX
         let top = HomeWindow.top, hh = HomeWindow.headerH + top
         // Header (under the transparent title bar, right of the window buttons)
-        let lx: CGFloat = 84
+        let lx: CGFloat = max(84, colX)
         drawLogo(CGRect(x: lx, y: top + (HomeWindow.headerH - 26) / 2 - 6, width: 26, height: 26), ring: Theme.dark)
         let bf = Fonts.sans(15, medium: true)
         let bs = textSize("SnapNote", bf)
@@ -2962,8 +3374,8 @@ final class HomeWindow: NSObject, NSWindowDelegate {
         Theme.line.setFill(); CGRect(x: 0, y: hh - 1, width: W, height: 1).fill()
 
         // Hero
-        drawText("Snap it, mark it,", at: CGPoint(x: pad, y: hh + 40), font: Fonts.sans(24, medium: true), color: Theme.ink)
-        drawText("share it with AI.", at: CGPoint(x: pad, y: hh + 72), font: Fonts.sans(24, medium: true), color: Theme.inkMuted)
+        drawText("Snap it, mark it,", at: CGPoint(x: pad, y: hh + 34), font: Fonts.sans(24, medium: true), color: Theme.ink)
+        drawText("share it with AI.", at: CGPoint(x: pad, y: hh + 66), font: Fonts.sans(24, medium: true), color: Theme.inkMuted)
         if HomeWindow.hotkeyText != nil {
             drawText("or press it anywhere", at: CGPoint(x: capture.frame.maxX + 14, y: capture.frame.minY + 12), font: Fonts.sans(12), color: Theme.inkFaint)
         }
@@ -2972,13 +3384,14 @@ final class HomeWindow: NSObject, NSWindowDelegate {
         }
 
         // Recent snips header
-        let ly = scroll.frame.minY - 32
+        let ly = openFolder.frame.midY - textSize("RECENT SNIPS", Fonts.mono(11)).height / 2
         drawText("RECENT SNIPS", at: CGPoint(x: pad, y: ly), font: Fonts.mono(11), color: Theme.inkFaint)
         if !snips.items.isEmpty {
             let rs = textSize("RECENT SNIPS", Fonts.mono(11))
             drawText("\(snips.items.count)", at: CGPoint(x: pad + rs.width + 8, y: ly), font: Fonts.mono(11), color: Theme.inkMuted)
         }
-        Theme.line.setFill(); CGRect(x: pad, y: scroll.frame.minY - 8, width: W - 2 * pad, height: 1).fill()
+        Theme.line.setFill(); CGRect(x: pad, y: scroll.frame.minY - 8, width: colW, height: 1).fill()
+        _ = W
     }
 
     func windowDidBecomeKey(_ notification: Notification) { reload() }
@@ -3397,6 +3810,9 @@ final class AppController: NSObject, NSApplicationDelegate {
         HomeWindow.settings = settings
         HomeWindow.hotkeyText = hotkeyText
         HomeWindow.onCapture = { [weak self] in self?.startCapture() }
+        PreviewWindow.onMarkUp = { [weak self] img, px in self?.markUp(img, px) }
+        PreviewWindow.onChange = { HomeWindow.refreshIfOpen() }
+        Updater.busy = { [weak self] in self?.overlay != nil || self?.editor != nil }
         let ev = NSAppleEventManager.shared().currentAppleEvent
         let atLogin = ev?.paramDescriptor(forKeyword: AEKeyword(keyAEPropData))?.enumCodeValue == OSType(keyAELaunchedAsLogInItem)
         Log.write("launched" + (atLogin ? " as a login item" : ""))
@@ -3644,6 +4060,22 @@ final class AppController: NSObject, NSApplicationDelegate {
         NSApp.activate(ignoringOtherApps: true)
         w.makeKeyAndOrderFront(nil)
         w.makeFirstResponder(v)
+    }
+
+    // "Mark up" in a snip's preview: the editor opens with that image; copying or saving makes a new snip.
+    func markUp(_ img: CGImage, _ px: CGFloat) {
+        if overlay != nil { return }
+        if let ed = editor { NSApp.activate(ignoringOtherApps: true); ed.window.makeKeyAndOrderFront(nil); return }
+        let screen = PreviewWindow.current?.window.screen ?? NSScreen.main ?? NSScreen.screens[0]
+        let ed = Editor(image: img, scale: px, screen: screen, settings: settings)
+        ed.onClose = { [weak self] in
+            self?.editor = nil
+            DispatchQueue.main.asyncAfter(deadline: .now() + 1.2) { HomeWindow.refreshIfOpen() }
+            if NSApp.activationPolicy() != .accessory { NSApp.setActivationPolicy(.accessory) }
+        }
+        editor = ed
+        NSApp.activate(ignoringOtherApps: true)
+        ed.show()
     }
 
     func backHome() {
