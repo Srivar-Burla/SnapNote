@@ -25,7 +25,7 @@ Leave SnapNote.app inside the SnapNote folder, because its `settings.ini` sits n
 
 ## Use it
 
-Opening SnapNote.app (or **Open SnapNote** in the menu bar menu) shows the **SnapNote window**: a **Capture** button, your **recent snips** (click one to open it), and a **Settings** button (switches, the settings file and updates). A small line drawing at the top answers your pointer. Opening SnapNote never starts a capture by itself. Started as a login item, it waits quietly in the menu bar.
+Opening SnapNote.app (or **Open SnapNote** in the menu bar menu) shows the **SnapNote window**: a **Capture** button, your **recent snips** (click one to preview it), and a **Settings** button (switches, the settings file and updates). A small line drawing at the top answers your pointer. Opening SnapNote never starts a capture by itself. Started as a login item, it waits quietly in the menu bar.
 
 1. Click **Capture** in the SnapNote window, or press **⌃⇧S** (Control+Shift+S) anywhere (it does exactly the same), or choose **Capture** from the menu bar icon. The screen freezes.
    - **Drag** to select an area, **click** to grab the window under the pointer, **Return** for the whole screen, **Esc** to cancel.
@@ -66,9 +66,13 @@ They are off when **Reduce motion** is on (System Settings > Accessibility > Dis
 
 **System Settings > General > Login Items**, click **+** and pick **SnapNote.app**.
 
+## Previewing snips
+
+Click a snip under **Recent snips** to open it in SnapNote. It fits the window; click it (or press Space) to see it at 100% and drag to look around. Its note is underneath. From there you can **Copy** it with its note (one paste, like the editor), **Mark up** it again in the editor (what you copy or save becomes a new snip), show it in its folder, or delete it (it goes to the Trash, so you can get it back). Left and Right step through your snips; Esc closes.
+
 ## Updates
 
-SnapNote checks GitHub for a newer version shortly after it starts and every few hours. When there is one, a card tells you, and the menu bar menu shows **Update to 0.x…** in place of **Check for updates**. Click it to see what's new, then **Update now**: SnapNote downloads the new version, rebuilds itself in this folder (about 30 seconds, no Terminal window) and opens again. Your settings.ini and saved notes stay as they are.
+SnapNote checks GitHub for a newer version shortly after it starts, every few hours, and when you open the SnapNote window. When there is one, it tells you without being asked: a notice in the corner (click it to see what's new), and the update card the next time you open the SnapNote window. It reminds you at most once a day, and the menu bar menu shows **Update to 0.x…** in place of **Check for updates**. Click it to see what's new, then **Update now**: SnapNote downloads the new version, rebuilds itself in this folder (about 30 seconds, no Terminal window) and opens again. Your settings.ini and saved notes stay as they are.
 
 Because SnapNote is rebuilt on your Mac, macOS treats the new build as a new app: allow it again under **Privacy & Security > Screen & System Audio Recording** (and **Accessibility** for SmartPaste), then quit and reopen SnapNote. If the build fails, the previous version is put back and opened, and `update.log` in this folder says what happened.
 
