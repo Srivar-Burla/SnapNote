@@ -35,10 +35,27 @@ rm -rf "$APP"
 mkdir -p "$APP/Contents/MacOS" "$APP/Contents/Resources" || fail "Could not create SnapNote.app here."
 
 echo "Building SnapNote.app for $ARCH (about 30 seconds) ..."
-xcrun swiftc -O -swift-version 5 -target "$ARCH-apple-macos12.3" \
-  -o "$APP/Contents/MacOS/SnapNote" main.swift \
-  -framework AppKit -framework Carbon -framework CoreImage -framework ApplicationServices -framework ScreenCaptureKit \
-  || fail "The build failed. Send the messages above to Claude."
+build() {
+  xcrun swiftc -O -swift-version 5 -target "$ARCH-apple-macos12.3" "$@" \
+    -o "$APP/Contents/MacOS/SnapNote" main.swift \
+    -framework AppKit -framework Carbon -framework CoreImage -framework ApplicationServices -framework ScreenCaptureKit
+}
+# Some Command Line Tools ship an SDK newer than their own compiler ("this SDK is not supported by the
+# compiler"). If the default SDK fails, try the other SDKs that are installed, newest first.
+ERR="${TMPDIR:-/tmp}/snapnote-build-$$.txt"
+if ! build 2>"$ERR"; then
+  built=0
+  for sdk in $(ls -d /Library/Developer/CommandLineTools/SDKs/MacOSX[0-9]*.sdk 2>/dev/null | sort -r); do
+    echo "The default SDK didn't work; trying $(basename "$sdk") ..."
+    if build -sdk "$sdk" 2>>"$ERR"; then built=1; break; fi
+  done
+  if [ $built -ne 1 ]; then
+    head -40 "$ERR"
+    rm -f "$ERR"
+    fail "The build failed. Send the messages above to Claude."
+  fi
+fi
+rm -f "$ERR"
 
 cp AppIcon.icns "$APP/Contents/Resources/AppIcon.icns"
 cat > "$APP/Contents/Info.plist" <<'PLIST'
