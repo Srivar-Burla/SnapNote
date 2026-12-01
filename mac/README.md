@@ -25,7 +25,9 @@ Leave SnapNote.app inside the SnapNote folder, because its `settings.ini` sits n
 
 ## Use it
 
-1. Press **⌃⇧S** (Control+Shift+S), or click the menu bar icon and choose **Capture**. The screen freezes.
+Opening SnapNote.app (or **Open SnapNote** in the menu bar menu) shows the **SnapNote window**: a **Capture** button, your **recent snips** (click one to open it), and a **Settings** button (switches, the settings file and updates). A small line drawing at the top answers your pointer. Opening SnapNote never starts a capture by itself. Started as a login item, it waits quietly in the menu bar.
+
+1. Click **Capture** in the SnapNote window, or press **⌃⇧S** (Control+Shift+S) anywhere (it does exactly the same), or choose **Capture** from the menu bar icon. The screen freezes.
    - **Drag** to select an area, **click** to grab the window under the pointer, **Return** for the whole screen, **Esc** to cancel.
 2. In the editor (it opens on the desktop you're on; SnapNote stays in the menu bar, not the Dock):
    - Drag on the image to draw a **Highlight**. A frosted comment bubble pops up next to it, numbered to match. Type your comment. **Return** finishes it, and **Shift+Return** adds a line.
@@ -64,9 +66,17 @@ They are off when **Reduce motion** is on (System Settings > Accessibility > Dis
 
 **System Settings > General > Login Items**, click **+** and pick **SnapNote.app**.
 
+## Updates
+
+SnapNote checks GitHub for a newer version shortly after it starts and every few hours. When there is one, a card tells you, and the menu bar menu shows **Update to 0.x…** in place of **Check for updates**. Click it to see what's new, then **Update now**: SnapNote downloads the new version, rebuilds itself in this folder (about 30 seconds, no Terminal window) and opens again. Your settings.ini and saved notes stay as they are.
+
+Because SnapNote is rebuilt on your Mac, macOS treats the new build as a new app: allow it again under **Privacy & Security > Screen & System Audio Recording** (and **Accessibility** for SmartPaste), then quit and reopen SnapNote. If the build fails, the previous version is put back and opened, and `update.log` in this folder says what happened.
+
+To stop the automatic checks, set `CheckForUpdates=false` in settings.ini. **Check for updates** in the menu still works.
+
 ## Settings
 
-Menu bar icon > **Edit settings** opens `settings.ini`: hotkey, SmartPaste timing, default colour, theme (auto, light or dark), where Save puts files (`SaveFolder`, empty = Pictures/SnapNote), and whether every copy is also saved (`AlsoSaveOnCopy`). After editing, quit SnapNote from the menu bar and open it again.
+Menu bar icon > **Edit settings** opens `settings.ini`: hotkey, SmartPaste timing, default colour, theme (auto, light or dark), where Save puts files (`SaveFolder`, empty = Pictures/SnapNote), and whether every copy is also kept there for Recent snips (`KeepHistory`, on by default). The main switches are also under **Settings** in the SnapNote window, where changes apply straight away. After editing, quit SnapNote from the menu bar and open it again.
 
 The hotkey is **Control+Shift+S** because ⌘⇧3, 4 and 5 belong to the Mac's own screenshot tool, and Control shortcuts rarely clash with apps. If another app has it, SnapNote tries Control+Option+S, Control+Shift+X and Control+Option+A, and tells you which one it got.
 
@@ -76,6 +86,7 @@ The hotkey is **Control+Shift+S** because ⌘⇧3, 4 and 5 belong to the Mac's o
 
 - **"cannot be opened because it is from an unidentified developer":** right-click the file, choose **Open**, then **Open**. Or allow it in **System Settings > Privacy & Security**.
 - **Setup says the build failed:** copy the red messages from Terminal and send them to Claude. This version hasn't been built on a Mac yet, so a small fix may be needed.
+- **macOS asks for your Keychain password for SnapNote:** older builds (0.2 and before) let macOS save SnapNote's window state on quit, which macOS encrypts with a key in your login Keychain ("Apple Persistent State Encryption"). Because SnapNote is signed for your Mac only, each rebuild looks like a new app, so "Always Allow" never stuck. SnapNote 0.3 saves no window state, so the prompt stops. Run setup again to rebuild. If a prompt still appears, click **Deny** (SnapNote works without it) and tell Claude which Keychain item it names.
 - **The captured screen is black:** macOS isn't letting SnapNote see the screen, usually because SnapNote was rebuilt after you allowed it (macOS treats the rebuilt app as a new one). In **System Settings > Privacy & Security > Screen & System Audio Recording**, select SnapNote and remove it with the **minus** button, add **SnapNote.app** again with **plus** and turn it on, then quit SnapNote from the menu bar and open it again. Running setup again also clears the old entry, so macOS asks afresh. `snapnote.log` in this folder records each capture (method, size and brightness), which helps if it still fails.
 - **The capture shows only your wallpaper, or a "Could not capture" message:** Screen Recording isn't allowed yet. See step 4 above, then quit and reopen SnapNote.
 - **Pressing ⌘V pastes only the image:** allow SnapNote under **Accessibility** (step 5), or raise `SmartPasteDelayMs` in settings.ini (try 700).

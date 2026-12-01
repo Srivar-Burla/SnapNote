@@ -9,7 +9,7 @@ import ImageIO
 import ApplicationServices
 import ScreenCaptureKit
 
-let appVersion = "0.2"
+let appVersion = "0.4"
 let tagline = "Snap it, mark it, share it with AI or save it."
 
 // MARK: - Colours and fonts (Linework tokens)
@@ -124,6 +124,8 @@ final class Settings {
     var alsoSaveOnCopy = false
     var animations = true
     var showInDock = false
+    var checkForUpdates = true
+    var keepHistory = true
 
     static let defaultText = """
 # SnapNote settings. After editing: menu bar icon > Quit SnapNote, then open SnapNote.app again.
@@ -155,8 +157,8 @@ Theme=auto
 # Where the Save button puts your notes (a PNG plus a .txt). Empty = Pictures/SnapNote.
 SaveFolder=
 
-# true = also save a copy there every time you copy for chat.
-AlsoSaveOnCopy=false
+# true = every snip you copy is also kept there, so it shows under Recent snips in the SnapNote window.
+KeepHistory=true
 
 # true = SnapNote also shows in the Dock while the editor is open. Off by default: on some Macs
 # turning into a Dock app makes macOS switch to another desktop.
@@ -165,6 +167,10 @@ ShowInDock=false
 # Little line-drawing animations (paper plane, tray, drawn-in marks, waiting bubble). false = off.
 # They are also off when "Reduce motion" is on in System Settings > Accessibility > Display.
 Animations=true
+
+# true = SnapNote looks for a newer version on GitHub now and then and offers it in the menu bar menu.
+# false = it only looks when you choose "Check for updates".
+CheckForUpdates=true
 
 """
 
@@ -196,6 +202,8 @@ Animations=true
             case "alsosaveoncopy": alsoSaveOnCopy = Settings.bool(v, false)
             case "animations": animations = Settings.bool(v, true)
             case "showindock": showInDock = Settings.bool(v, false)
+            case "checkforupdates": checkForUpdates = Settings.bool(v, true)
+            case "keephistory": keepHistory = Settings.bool(v, true)
             default: break
             }
         }
@@ -426,6 +434,7 @@ enum Toast {
         let vf = scr.visibleFrame
         let p = NSPanel(contentRect: NSRect(x: vf.maxX - w - 16, y: vf.maxY - h - 16, width: w, height: h),
                         styleMask: [.borderless, .nonactivatingPanel], backing: .buffered, defer: false)
+        p.isRestorable = false
         p.level = .statusBar
         p.isOpaque = false
         p.backgroundColor = .clear
@@ -495,6 +504,7 @@ enum Fx {
         let card = CGSize(width: max(8, CGFloat(img.width) * z / 2), height: max(8, CGFloat(img.height) * z / 2))
 
         let p = NSPanel(contentRect: area, styleMask: [.borderless, .nonactivatingPanel], backing: .buffered, defer: false)
+        p.isRestorable = false
         p.isOpaque = false
         p.backgroundColor = .clear
         p.hasShadow = false
@@ -1706,6 +1716,8 @@ final class CanvasView: NSView {
 
 final class EditorWindow: NSWindow {
     override var canBecomeKey: Bool { return true }
+    // No window restoration: macOS would encrypt the saved state with a Keychain key (see AppController).
+    override var isRestorable: Bool { get { return false } set {} }
 }
 
 final class TopBar: NSView {
@@ -2058,7 +2070,7 @@ final class Editor: NSObject, NSWindowDelegate {
                 : "Image and text are both on the clipboard. Some chat apps paste only one of them."
         }
         if !ok { Toast.show("Could not copy", "Try again.", error: true); return }
-        if settings.alsoSaveOnCopy { _ = writeFiles(outImg, text) }
+        if settings.alsoSaveOnCopy || settings.keepHistory { _ = writeFiles(outImg, text) }
         rememberSwitch()
         let from = window.frame
         window.performClose(nil)
@@ -2111,6 +2123,7 @@ final class Editor: NSObject, NSWindowDelegate {
 final class OverlayWindow: NSWindow {
     override var canBecomeKey: Bool { return true }
     override var canBecomeMain: Bool { return true }
+    override var isRestorable: Bool { get { return false } set {} }
 }
 
 final class OverlayView: NSView {
@@ -2254,6 +2267,998 @@ enum Log {
     }
 }
 
+// MARK: - Updates (GitHub Releases)
+//
+// SnapNote asks GitHub for the newest release of the SnapNote repository. "Update now" downloads that
+// release's source, swaps main.swift and the setup files in this folder, runs "Set up SnapNote.command"
+// without a Terminal window, and opens the new SnapNote. settings.ini and saved notes are never touched.
+// If the build fails, the previous files and app are put back. update.log in the folder records each step.
+
+struct Release {
+    var version = "", tag = "", notes = "", pageURL = "", zipURL = ""
+}
+
+enum Updater {
+    static let repo = "Srivar-Burla/SnapNote"
+    static var available: Release? = nil
+    static var onChange: (() -> Void)? = nil
+    static var folder: URL! = nil
+    static var checking = false
+    static var timer: Timer? = nil
+    static var lastChecked: Date? = nil
+
+    static var pendingFile: URL { return folder.appendingPathComponent("update-pending.txt") }
+    static var logFile: URL { return folder.appendingPathComponent("update.log") }
+
+    static func log(_ line: String) {
+        let f = DateFormatter()
+        f.dateFormat = "yyyy-MM-dd HH:mm:ss"
+        let text = f.string(from: Date()) + "  SnapNote \(appVersion): " + line + "\n"
+        if let h = try? FileHandle(forWritingTo: logFile) {
+            h.seekToEndOfFile(); h.write(text.data(using: .utf8)!); h.closeFile()
+        } else {
+            try? text.write(to: logFile, atomically: true, encoding: .utf8)
+        }
+    }
+
+    // Automatic checks: shortly after launch, then every 6 hours.
+    static func start(folder: URL, auto: Bool) {
+        Updater.folder = folder
+        reportLastUpdate()
+        guard auto else { return }
+        DispatchQueue.main.asyncAfter(deadline: .now() + 8) { check(manual: false) }
+        let t = Timer(timeInterval: 6 * 60 * 60, repeats: true) { _ in check(manual: false) }
+        RunLoop.main.add(t, forMode: .common)
+        timer = t
+    }
+
+    static func clean(_ tag: String) -> String {
+        var t = tag.trimmingCharacters(in: .whitespaces)
+        if t.lowercased().hasPrefix("v") { t.removeFirst() }
+        if let i = t.firstIndex(where: { $0 == "-" || $0 == "+" || $0 == " " }) { t = String(t[..<i]) }
+        return t
+    }
+
+    static func compare(_ a: String, _ b: String) -> Int {
+        let x = clean(a).split(separator: ".").map { Int($0) ?? 0 }
+        let y = clean(b).split(separator: ".").map { Int($0) ?? 0 }
+        for i in 0..<max(x.count, y.count) {
+            let p = i < x.count ? x[i] : 0, q = i < y.count ? y[i] : 0
+            if p != q { return p < q ? -1 : 1 }
+        }
+        return 0
+    }
+
+    static func request(_ url: URL) -> URLRequest {
+        var r = URLRequest(url: url, cachePolicy: .reloadIgnoringLocalCacheData, timeoutInterval: 30)
+        r.setValue("SnapNote-Updater", forHTTPHeaderField: "User-Agent")
+        r.setValue("application/vnd.github+json", forHTTPHeaderField: "Accept")
+        return r
+    }
+
+    // manual = the person chose "Check for updates", so always say what happened.
+    static func check(manual: Bool) {
+        if checking { return }
+        checking = true
+        let url = URL(string: "https://api.github.com/repos/\(repo)/releases/latest")!
+        URLSession.shared.dataTask(with: request(url)) { data, resp, err in
+            var rel: Release? = nil
+            if let d = data, (resp as? HTTPURLResponse)?.statusCode == 200,
+               let j = (try? JSONSerialization.jsonObject(with: d)) as? [String: Any] {
+                var r = Release()
+                r.tag = j["tag_name"] as? String ?? ""
+                r.version = clean(r.tag)
+                r.notes = j["body"] as? String ?? ""
+                r.pageURL = j["html_url"] as? String ?? ""
+                r.zipURL = j["zipball_url"] as? String ?? ""
+                if !r.version.isEmpty && !r.zipURL.isEmpty { rel = r }
+            }
+            if rel == nil { log("check failed: " + (err?.localizedDescription ?? "HTTP \((resp as? HTTPURLResponse)?.statusCode ?? 0)")) }
+            DispatchQueue.main.async {
+                checking = false
+                guard let r = rel else {
+                    onChange?()
+                    if manual { Toast.show("Could not check for updates", "GitHub didn't answer. Check your internet connection and try again.", ms: 6000, error: true) }
+                    return
+                }
+                lastChecked = Date()
+                let newer = compare(r.version, appVersion) > 0
+                let wasNew = available == nil || (newer && available!.version != r.version)
+                available = newer ? r : nil
+                onChange?()
+                if newer && manual { UpdateWindow.open(r) }
+                else if newer && wasNew {
+                    Toast.show("SnapNote \(r.version) is available", "Open SnapNote and click Update to install it, or use the menu bar icon.", ms: 9000)
+                } else if manual {
+                    Toast.show("SnapNote is up to date", "You have the newest version, \(appVersion).", ms: 4500)
+                }
+            }
+        }.resume()
+    }
+
+    // After a restart, say whether the update went in.
+    static func reportLastUpdate() {
+        guard let want = try? String(contentsOf: pendingFile, encoding: .utf8) else { return }
+        try? FileManager.default.removeItem(at: pendingFile)
+        if compare(appVersion, want) >= 0 {
+            Toast.show("Updated to SnapNote \(appVersion)",
+                       "If capture shows only your wallpaper, allow SnapNote again under Privacy & Security > Screen & System Audio Recording, then reopen it.", ms: 12000)
+        } else {
+            Toast.show("The update didn't finish", "SnapNote \(appVersion) is still installed. update.log in the SnapNote folder says why.", ms: 10000, error: true)
+        }
+    }
+
+    static func run(_ tool: String, _ args: [String]) -> Int32 {
+        let p = Process()
+        p.executableURL = URL(fileURLWithPath: tool)
+        p.arguments = args
+        p.standardOutput = FileHandle.nullDevice
+        p.standardError = FileHandle.nullDevice
+        do { try p.run() } catch { return -1 }
+        p.waitUntilExit()
+        return p.terminationStatus
+    }
+
+    // Download and unpack the release, then hand over to a script that waits for SnapNote to quit,
+    // swaps the files and rebuilds. progress and done run on the main thread; done(nil) = about to quit.
+    static func install(_ r: Release, progress: @escaping (String) -> Void, done: @escaping (String?) -> Void) {
+        let app = Bundle.main.bundleURL
+        let dir = app.deletingLastPathComponent()
+        guard FileManager.default.isWritableFile(atPath: dir.path),
+              FileManager.default.fileExists(atPath: dir.appendingPathComponent("Set up SnapNote.command").path) else {
+            done("SnapNote can only update itself when it runs from its own folder (the one with \"Set up SnapNote.command\"). Update by hand this time.")
+            return
+        }
+        let f = DateFormatter(); f.dateFormat = "HHmmss"
+        let work = FileManager.default.temporaryDirectory.appendingPathComponent("SnapNote-update-\(r.version)-\(f.string(from: Date()))")
+        try? FileManager.default.createDirectory(at: work, withIntermediateDirectories: true)
+        progress("Downloading SnapNote \(r.version) ...")
+        URLSession.shared.downloadTask(with: request(URL(string: r.zipURL)!)) { tmp, resp, err in
+            func fail(_ why: String) {
+                log("install failed: " + why)
+                DispatchQueue.main.async { done("The download didn't work (\(why)). Nothing was changed. Try again later.") }
+            }
+            guard let tmp = tmp, (resp as? HTTPURLResponse)?.statusCode == 200 else {
+                fail(err?.localizedDescription ?? "HTTP \((resp as? HTTPURLResponse)?.statusCode ?? 0)"); return
+            }
+            let zip = work.appendingPathComponent("source.zip")
+            do { try FileManager.default.moveItem(at: tmp, to: zip) } catch { fail("could not save it"); return }
+            DispatchQueue.main.async { progress("Unpacking ...") }
+            let src = work.appendingPathComponent("src")
+            guard run("/usr/bin/ditto", ["-x", "-k", zip.path, src.path]) == 0 else { fail("could not unzip it"); return }
+            let tops = (try? FileManager.default.contentsOfDirectory(at: src, includingPropertiesForKeys: nil)) ?? []
+            guard let mac = tops.map({ $0.appendingPathComponent("mac") }).first(where: {
+                FileManager.default.fileExists(atPath: $0.appendingPathComponent("main.swift").path) &&
+                FileManager.default.fileExists(atPath: $0.appendingPathComponent("Set up SnapNote.command").path)
+            }) else { fail("it has no mac/main.swift"); return }
+
+            let script = work.appendingPathComponent("update.sh")
+            let text = scriptText(dir: dir.path, new: mac.path, bak: work.appendingPathComponent("backup").path,
+                                  pid: ProcessInfo.processInfo.processIdentifier)
+            do {
+                try text.write(to: script, atomically: true, encoding: .utf8)
+                try r.version.write(to: pendingFile, atomically: true, encoding: .utf8)
+            } catch { fail("could not write the installer"); return }
+            log("downloaded \(r.tag) to \(work.path)")
+
+            DispatchQueue.main.async {
+                // Start the installer detached, so it keeps running after SnapNote quits.
+                let p = Process()
+                p.executableURL = URL(fileURLWithPath: "/bin/bash")
+                p.arguments = ["-c", "nohup /bin/bash \"$0\" >/dev/null 2>&1 &", script.path]
+                p.standardOutput = FileHandle.nullDevice
+                p.standardError = FileHandle.nullDevice
+                do { try p.run() } catch {
+                    try? FileManager.default.removeItem(at: pendingFile)
+                    done("SnapNote couldn't start the installer. Nothing was changed.")
+                    return
+                }
+                progress("Building the new version. SnapNote will reopen in about 30 seconds ...")
+                done(nil)
+            }
+        }.resume()
+    }
+
+    static func q(_ s: String) -> String { return "'" + s.replacingOccurrences(of: "'", with: "'\\''") + "'" }
+
+    static func scriptText(dir: String, new: String, bak: String, pid: Int32) -> String {
+        return """
+#!/bin/bash
+# SnapNote updater: waits for SnapNote to quit, swaps the files, rebuilds, reopens.
+DIR=\(q(dir))
+NEW=\(q(new))
+BAK=\(q(bak))
+exec >>"$DIR/update.log" 2>&1
+echo "$(date '+%Y-%m-%d %H:%M:%S')  installer: waiting for SnapNote to quit"
+n=0
+while kill -0 \(pid) 2>/dev/null; do
+  n=$((n+1)); [ $n -ge 60 ] && kill -9 \(pid) 2>/dev/null
+  sleep 0.5
+done
+FILES=("main.swift" "Set up SnapNote.command" "AppIcon.icns" "README.md" "app.png" "SnapNote.app")
+mkdir -p "$BAK"
+for f in "${FILES[@]}"; do [ -e "$DIR/$f" ] && cp -Rp "$DIR/$f" "$BAK/"; done
+restore() {
+  echo "$(date '+%Y-%m-%d %H:%M:%S')  installer: the update failed, putting the previous version back"
+  for f in "${FILES[@]}"; do [ -e "$BAK/$f" ] && { rm -rf "$DIR/$f"; cp -Rp "$BAK/$f" "$DIR/"; }; done
+  open "$DIR/SnapNote.app"
+  exit 1
+}
+echo "copying the new files"
+for f in "$NEW"/*; do
+  name="$(basename "$f")"
+  [ "$name" = "settings.ini" ] && continue
+  rm -rf "$DIR/$name"; cp -Rp "$f" "$DIR/" || restore
+done
+chmod +x "$DIR/Set up SnapNote.command"
+echo "building"
+SNAPNOTE_UNATTENDED=1 /bin/bash "$DIR/Set up SnapNote.command" </dev/null || restore
+[ -x "$DIR/SnapNote.app/Contents/MacOS/SnapNote" ] || restore
+echo "$(date '+%Y-%m-%d %H:%M:%S')  installer: done"
+exit 0
+
+"""
+    }
+}
+
+final class UpdateWindowView: NSView {
+    var release = Release()
+    var status = "", isError = false
+    var notesRect = CGRect.zero
+    override var isFlipped: Bool { return true }
+    override var mouseDownCanMoveWindow: Bool { return true }
+    override func draw(_ dirtyRect: NSRect) {
+        Theme.surface.setFill(); bounds.fill()
+        drawLogo(CGRect(x: 24, y: 34, width: 32, height: 32), ring: Theme.dark)
+        drawText("SnapNote \(release.version) is ready", at: CGPoint(x: 68, y: 32), font: Fonts.sans(17, medium: true), color: Theme.ink)
+        drawText("You have \(appVersion). Updating takes about 30 seconds.", at: CGPoint(x: 68, y: 56), font: Fonts.sans(13), color: Theme.inkMuted)
+        drawText("WHAT'S NEW", at: CGPoint(x: 24, y: 94), font: Fonts.mono(11), color: Theme.inkFaint)
+        Theme.sunken.setFill()
+        NSBezierPath(roundedRect: notesRect, xRadius: 8, yRadius: 8).fill()
+        let line = status.isEmpty
+            ? "macOS will ask you to allow Screen Recording again after the update, because SnapNote is rebuilt on this Mac. Your settings and saved notes stay as they are."
+            : status
+        let attrs: [NSAttributedString.Key: Any] = [.font: Fonts.sans(12), .foregroundColor: isError ? Theme.danger : Theme.inkMuted]
+        (line as NSString).draw(with: CGRect(x: 24, y: notesRect.maxY + 14, width: bounds.width - 48, height: 48),
+                                options: [.usesLineFragmentOrigin], attributes: attrs, context: nil)
+    }
+}
+
+final class UpdateWindowFrame: NSWindow {
+    override var canBecomeKey: Bool { return true }
+    override var isRestorable: Bool { get { return false } set {} }
+    var onEscape: (() -> Void)? = nil
+    override func cancelOperation(_ sender: Any?) { onEscape?() }
+}
+
+final class UpdateWindow: NSObject, NSWindowDelegate {
+    static var current: UpdateWindow? = nil
+    let window: UpdateWindowFrame
+    let view = UpdateWindowView()
+    let update: LWButton, later: LWButton, page: LWButton
+    let release: Release
+    var busy = false
+
+    static func open(_ r: Release) {
+        if let c = current { NSApp.activate(ignoringOtherApps: true); c.window.makeKeyAndOrderFront(nil); return }
+        let w = UpdateWindow(r)
+        current = w
+        NSApp.activate(ignoringOtherApps: true)
+        w.window.center()
+        w.window.makeKeyAndOrderFront(nil)
+    }
+
+    init(_ r: Release) {
+        release = r
+        let W: CGFloat = 460, H: CGFloat = 420
+        window = UpdateWindowFrame(contentRect: NSRect(x: 0, y: 0, width: W, height: H),
+                                   styleMask: [.titled, .closable, .fullSizeContentView], backing: .buffered, defer: false)
+        update = LWButton("Update now", kind: .primary)
+        later = LWButton("Later", kind: .secondary)
+        page = LWButton("Release page", kind: .ghost)
+        super.init()
+        window.isRestorable = false
+        window.titlebarAppearsTransparent = true
+        window.titleVisibility = .hidden
+        window.title = "Update SnapNote"
+        window.isMovableByWindowBackground = true
+        window.isReleasedWhenClosed = false
+        window.appearance = NSAppearance(named: Theme.dark ? .darkAqua : .aqua)
+        window.backgroundColor = Theme.surface
+        window.level = .floating
+        window.collectionBehavior = [.moveToActiveSpace]
+        window.delegate = self
+        window.onEscape = { [weak self] in if !(self?.busy ?? true) { self?.window.close() } }
+
+        view.frame = NSRect(x: 0, y: 0, width: W, height: H)
+        view.release = r
+        view.notesRect = CGRect(x: 24, y: 114, width: W - 48, height: 176)
+        window.contentView = view
+
+        let scroll = NSScrollView(frame: view.notesRect.insetBy(dx: 10, dy: 10))
+        scroll.drawsBackground = false
+        scroll.hasVerticalScroller = true
+        scroll.borderType = .noBorder
+        scroll.autohidesScrollers = true
+        let tv = NSTextView(frame: NSRect(origin: .zero, size: scroll.contentSize))
+        tv.isEditable = false
+        tv.isSelectable = true
+        tv.drawsBackground = false
+        tv.textContainerInset = NSSize(width: 2, height: 2)
+        tv.autoresizingMask = [.width]
+        let notes = r.notes.trimmingCharacters(in: .whitespacesAndNewlines)
+        tv.textStorage?.setAttributedString(NSAttributedString(string: notes.isEmpty ? "No notes for this release." : notes,
+            attributes: [.font: Fonts.sans(13), .foregroundColor: Theme.ink]))
+        scroll.documentView = tv
+        view.addSubview(scroll)
+
+        let by = H - 24 - 32
+        for b in [update, later, page] { view.addSubview(b) }
+        update.frame = NSRect(x: W - 24 - update.preferredWidth, y: by, width: update.preferredWidth, height: 32)
+        later.frame = NSRect(x: update.frame.minX - 8 - later.preferredWidth, y: by, width: later.preferredWidth, height: 32)
+        page.frame = NSRect(x: 14, y: by, width: page.preferredWidth, height: 32)
+        update.action = { [weak self] in self?.start() }
+        later.action = { [weak self] in self?.window.close() }
+        page.action = { [weak self] in
+            if let s = self, let u = URL(string: s.release.pageURL) { NSWorkspace.shared.open(u) }
+        }
+    }
+
+    func windowShouldClose(_ sender: NSWindow) -> Bool { return !busy }
+    func windowWillClose(_ notification: Notification) { UpdateWindow.current = nil }
+
+    func start() {
+        if busy { return }
+        busy = true
+        view.isError = false
+        update.enabled = false; later.enabled = false
+        Updater.install(release, progress: { [weak self] p in
+            self?.view.status = p; self?.view.needsDisplay = true
+        }, done: { [weak self] err in
+            guard let s = self else { return }
+            if err == nil {
+                DispatchQueue.main.asyncAfter(deadline: .now() + 0.8) { SmartPaste.disarm(); NSApp.terminate(nil) }
+                return
+            }
+            s.busy = false
+            s.view.isError = true
+            s.view.status = err!
+            s.update.title = "Try again"
+            s.update.enabled = true; s.later.enabled = true
+            let W = s.view.bounds.width
+            s.update.frame = NSRect(x: W - 24 - s.update.preferredWidth, y: s.update.frame.minY, width: s.update.preferredWidth, height: 32)
+            s.later.frame.origin.x = s.update.frame.minX - 8 - s.later.preferredWidth
+            s.view.needsDisplay = true
+        })
+    }
+}
+
+// MARK: - Home window
+//
+// Opening SnapNote shows this window, never a capture. Capture button (the hotkey does the same thing),
+// past snips from the save folder, the main settings, and updates.
+
+final class HomeWindowFrame: NSWindow {
+    override var canBecomeKey: Bool { return true }
+    override var isRestorable: Bool { get { return false } set {} }
+    var onKey: ((NSEvent) -> Bool)? = nil
+    override func keyDown(with event: NSEvent) { if !(onKey?(event) ?? false) { super.keyDown(with: event) } }
+}
+
+final class FlippedView: NSView {
+    override var isFlipped: Bool { return true }
+    var paint: ((NSView) -> Void)? = nil
+    var onLayout: (() -> Void)? = nil
+    override func draw(_ dirtyRect: NSRect) { paint?(self) }
+    override func layout() { super.layout(); onLayout?() }
+}
+
+struct Snip {
+    var png: URL
+    var note: String?
+    var when: Date
+}
+
+final class SnipsView: NSView {
+    var items: [Snip] = []
+    var thumbs: [URL: NSImage] = [:]
+    var hover = -1
+    var cols = 1, tileW: CGFloat = 200, tileH: CGFloat = 170
+    var onOpen: ((URL) -> Void)? = nil
+    override var isFlipped: Bool { return true }
+
+    func load(_ dir: URL) {
+        let fm = FileManager.default
+        let files = ((try? fm.contentsOfDirectory(at: dir, includingPropertiesForKeys: [.contentModificationDateKey], options: [.skipsHiddenFiles])) ?? [])
+            .filter { $0.pathExtension.lowercased() == "png" }
+        var list: [Snip] = []
+        for f in files {
+            let d = (try? f.resourceValues(forKeys: [.contentModificationDateKey]).contentModificationDate) ?? Date.distantPast
+            var note: String? = nil
+            if let t = try? String(contentsOf: f.deletingPathExtension().appendingPathExtension("txt"), encoding: .utf8) {
+                note = t.components(separatedBy: .newlines).map { $0.trimmingCharacters(in: .whitespaces) }.first { !$0.isEmpty }
+            }
+            list.append(Snip(png: f, note: note, when: d))
+        }
+        list.sort { $0.when > $1.when }
+        items = Array(list.prefix(200))
+        let keep = Set(items.map { $0.png })
+        thumbs = thumbs.filter { keep.contains($0.key) }
+        hover = -1
+        relayout()
+    }
+
+    func relayout() {
+        let gap: CGFloat = 16
+        let avail = max(160, bounds.width - 8)
+        cols = max(1, Int((avail + gap) / (180 + gap)))
+        tileW = floor((avail - gap * CGFloat(cols - 1)) / CGFloat(cols))
+        tileH = floor(tileW * 0.62) + 50
+        let rows = (items.count + cols - 1) / cols
+        var h: CGFloat = items.isEmpty ? 140 : CGFloat(rows) * (tileH + gap) + 8
+        if let sv = enclosingScrollView { h = max(h, sv.contentSize.height) }
+        setFrameSize(NSSize(width: bounds.width, height: h))
+        needsDisplay = true
+    }
+
+    func tileRect(_ i: Int) -> CGRect {
+        let gap: CGFloat = 16
+        return CGRect(x: 4 + CGFloat(i % cols) * (tileW + gap), y: 4 + CGFloat(i / cols) * (tileH + gap), width: tileW, height: tileH)
+    }
+
+    func hit(_ p: CGPoint) -> Int {
+        for i in 0..<items.count where tileRect(i).contains(p) { return i }
+        return -1
+    }
+
+    override func updateTrackingAreas() {
+        for t in trackingAreas { removeTrackingArea(t) }
+        addTrackingArea(NSTrackingArea(rect: bounds, options: [.mouseMoved, .mouseEnteredAndExited, .activeAlways, .inVisibleRect], owner: self, userInfo: nil))
+    }
+    override func mouseMoved(with event: NSEvent) {
+        let h = hit(convert(event.locationInWindow, from: nil))
+        if h != hover { hover = h; needsDisplay = true }
+    }
+    override func mouseExited(with event: NSEvent) { hover = -1; needsDisplay = true }
+    override func mouseUp(with event: NSEvent) {
+        let h = hit(convert(event.locationInWindow, from: nil))
+        if h >= 0 { onOpen?(items[h].png) }
+    }
+    override func resetCursorRects() {
+        for i in 0..<items.count { addCursorRect(tileRect(i), cursor: .pointingHand) }
+    }
+
+    func thumb(_ u: URL, _ size: CGSize) -> NSImage? {
+        if let t = thumbs[u] { return t }
+        guard let src = CGImageSourceCreateWithURL(u as CFURL, nil) else { return nil }
+        let opts: [CFString: Any] = [kCGImageSourceCreateThumbnailFromImageAlways: true,
+                                     kCGImageSourceThumbnailMaxPixelSize: Int(max(size.width, size.height) * 2),
+                                     kCGImageSourceCreateThumbnailWithTransform: true]
+        guard let cg = CGImageSourceCreateThumbnailAtIndex(src, 0, opts as CFDictionary) else { return nil }
+        let img = NSImage(cgImage: cg, size: NSSize(width: cg.width, height: cg.height))
+        thumbs[u] = img
+        return img
+    }
+
+    override func draw(_ dirtyRect: NSRect) {
+        Theme.surface.setFill(); bounds.fill()
+        if items.isEmpty {
+            drawText("No snips yet", at: CGPoint(x: 4, y: 20), font: Fonts.sans(14, medium: true), color: Theme.ink)
+            drawText("Snips you copy or save show up here.", at: CGPoint(x: 4, y: 44), font: Fonts.sans(13), color: Theme.inkMuted)
+            return
+        }
+        let df = DateFormatter()
+        let cal = Calendar.current
+        for (i, it) in items.enumerated() {
+            let t = tileRect(i)
+            if !t.intersects(dirtyRect) { continue }
+            let img = CGRect(x: t.minX, y: t.minY, width: t.width, height: t.height - 50)
+            let p = NSBezierPath(roundedRect: img.insetBy(dx: 0.5, dy: 0.5), xRadius: 8, yRadius: 8)
+            Theme.sunken.setFill(); p.fill()
+            if let th = thumb(it.png, img.size) {
+                NSGraphicsContext.saveGraphicsState()
+                p.addClip()
+                let k = min((img.width - 12) / th.size.width, (img.height - 12) / th.size.height)
+                let dw = th.size.width * k, dh = th.size.height * k
+                th.draw(in: CGRect(x: img.midX - dw / 2, y: img.midY - dh / 2, width: dw, height: dh),
+                        from: .zero, operation: .sourceOver, fraction: 1, respectFlipped: true, hints: [.interpolation: NSImageInterpolation.high.rawValue])
+                NSGraphicsContext.restoreGraphicsState()
+            }
+            (i == hover ? Theme.lineControl : Theme.line).setStroke(); p.lineWidth = 1; p.stroke()
+            if cal.isDateInToday(it.when) { df.dateFormat = "'Today' HH:mm" }
+            else if cal.isDateInYesterday(it.when) { df.dateFormat = "'Yesterday' HH:mm" }
+            else { df.dateFormat = "d MMM yyyy, HH:mm" }
+            drawText(df.string(from: it.when), at: CGPoint(x: t.minX + 2, y: img.maxY + 8), font: Fonts.mono(11), color: Theme.inkMuted)
+            let cap = it.note ?? it.png.deletingPathExtension().lastPathComponent
+            let ps = NSMutableParagraphStyle(); ps.lineBreakMode = .byTruncatingTail
+            (cap as NSString).draw(with: CGRect(x: t.minX + 2, y: img.maxY + 26, width: t.width - 4, height: 20), options: [.usesLineFragmentOrigin],
+                                   attributes: [.font: Fonts.sans(13), .foregroundColor: it.note != nil ? Theme.ink : Theme.inkFaint, .paragraphStyle: ps], context: nil)
+        }
+    }
+}
+
+final class HomeWindow: NSObject, NSWindowDelegate {
+    static var current: HomeWindow? = nil
+    static var hotkeyText: String? = nil
+    static var onCapture: (() -> Void)? = nil
+    static var settings: Settings! = nil
+
+    let window: HomeWindowFrame
+    let root = FlippedView()
+    let scroll = NSScrollView()
+    let snips = SnipsView()
+    let figure = SnipFigureView()
+    let capture: LWButton, openFolder: LWButton, settingsBtn: LWButton, updateChip: LWButton, allow: LWButton
+    static let headerH: CGFloat = 64, heroH: CGFloat = 250, top: CGFloat = 12
+
+    static var isOpen: Bool { return current?.window.isVisible ?? false }
+
+    static func open() {
+        let h = current ?? HomeWindow()
+        current = h
+        h.reload()
+        h.refreshUpdate()
+        NSApp.activate(ignoringOtherApps: true)
+        if !h.window.isVisible { h.window.center() }
+        h.window.makeKeyAndOrderFront(nil)
+        h.figure.dropIn()
+    }
+    static func hideForCapture() { current?.window.orderOut(nil) }
+    static func refreshIfOpen() { if isOpen { current?.reload() } }
+
+    override init() {
+        let s = HomeWindow.settings!
+        let vf = (NSScreen.main ?? NSScreen.screens[0]).visibleFrame
+        let W = min(900, vf.width - 40), H = min(640, vf.height - 40)
+        window = HomeWindowFrame(contentRect: NSRect(x: 0, y: 0, width: W, height: H),
+                                 styleMask: [.titled, .closable, .miniaturizable, .resizable, .fullSizeContentView], backing: .buffered, defer: false)
+        capture = LWButton("Capture", kind: .primary)
+        openFolder = LWButton("Open folder", kind: .ghost)
+        settingsBtn = LWButton("Settings", kind: .secondary)
+        updateChip = LWButton("Update", kind: .primary)
+        allow = LWButton("Allow Screen Recording", kind: .secondary)
+        super.init()
+        window.isRestorable = false
+        window.title = "SnapNote"
+        window.titlebarAppearsTransparent = true
+        window.titleVisibility = .hidden
+        window.isReleasedWhenClosed = false
+        window.minSize = NSSize(width: 640, height: 480)
+        window.appearance = NSAppearance(named: Theme.dark ? .darkAqua : .aqua)
+        window.backgroundColor = Theme.surface
+        window.collectionBehavior = [.moveToActiveSpace]
+        window.acceptsMouseMovedEvents = true
+        window.delegate = self
+        window.onKey = { [weak self] e in
+            if e.keyCode == 53 { self?.window.close(); return true }                  // Esc
+            if e.keyCode == 36 || e.keyCode == 76 { self?.startCapture(); return true } // Return
+            if e.modifierFlags.contains(.command) && e.charactersIgnoringModifiers == "," { SettingsWindow.open(); return true }
+            return false
+        }
+
+        root.paint = { [weak self] v in self?.paintRoot(v) }
+        root.onLayout = { [weak self] in self?.doLayout() }
+        window.contentView = root
+
+        capture.icon = { r, c in
+            let p = NSBezierPath()
+            let k = r.width / 16, a: CGFloat = 2.5, z: CGFloat = 13.5, L: CGFloat = 4
+            func P(_ x: CGFloat, _ y: CGFloat) -> CGPoint { return CGPoint(x: r.minX + x * k, y: r.minY + y * k) }
+            p.move(to: P(a, a + L)); p.line(to: P(a, a)); p.line(to: P(a + L, a))
+            p.move(to: P(z - L, a)); p.line(to: P(z, a)); p.line(to: P(z, a + L))
+            p.move(to: P(a, z - L)); p.line(to: P(a, z)); p.line(to: P(a + L, z))
+            p.move(to: P(z - L, z)); p.line(to: P(z, z)); p.line(to: P(z, z - L))
+            p.lineWidth = 1.4; p.lineCapStyle = .round; p.lineJoinStyle = .round
+            c.setStroke(); p.stroke()
+        }
+        capture.hint = HomeWindow.hotkeyText.map { prettyHotkey($0) }
+        capture.action = { [weak self] in self?.startCapture() }
+        settingsBtn.icon = { r, c in
+            let k = r.width / 16
+            let ys: [CGFloat] = [4.5, 8, 11.5], xs: [CGFloat] = [10.5, 5.5, 9]
+            for i in 0..<3 {
+                let l = NSBezierPath()
+                l.move(to: CGPoint(x: r.minX + 2.5 * k, y: r.minY + ys[i] * k)); l.line(to: CGPoint(x: r.minX + 13.5 * k, y: r.minY + ys[i] * k))
+                l.lineWidth = 1.25; l.lineCapStyle = .round; c.setStroke(); l.stroke()
+                let o = NSBezierPath(ovalIn: CGRect(x: r.minX + (xs[i] - 1.75) * k, y: r.minY + (ys[i] - 1.75) * k, width: 3.5 * k, height: 3.5 * k))
+                Theme.surface.setFill(); o.fill(); o.lineWidth = 1.25; c.setStroke(); o.stroke()
+            }
+        }
+        settingsBtn.action = { SettingsWindow.open() }
+        updateChip.isHidden = true
+        updateChip.action = { if let r = Updater.available { UpdateWindow.open(r) } }
+        openFolder.action = {
+            try? FileManager.default.createDirectory(at: s.saveDir, withIntermediateDirectories: true)
+            NSWorkspace.shared.open(s.saveDir)
+        }
+        allow.action = { [weak self] in
+            CGRequestScreenCaptureAccess()
+            if let u = URL(string: "x-apple.systempreferences:com.apple.preference.security?Privacy_ScreenCapture") { NSWorkspace.shared.open(u) }
+            self?.doLayout(); self?.root.needsDisplay = true
+        }
+        for b in [capture, openFolder, settingsBtn, updateChip, allow] { root.addSubview(b) }
+        root.addSubview(figure)
+
+        scroll.drawsBackground = false
+        scroll.hasVerticalScroller = true
+        scroll.autohidesScrollers = true
+        scroll.borderType = .noBorder
+        scroll.documentView = snips
+        snips.onOpen = { NSWorkspace.shared.open($0) }
+        root.addSubview(scroll)
+
+        // The figure answers the pointer anywhere over the top part of the window.
+        root.addTrackingArea(NSTrackingArea(rect: .zero, options: [.mouseMoved, .mouseEnteredAndExited, .activeInKeyWindow, .inVisibleRect], owner: self, userInfo: nil))
+    }
+
+    @objc(mouseMoved:) func mouseMoved(with event: NSEvent) { track(event) }
+    @objc(mouseEntered:) func mouseEntered(with event: NSEvent) { track(event) }
+    @objc(mouseExited:) func mouseExited(with event: NSEvent) { figure.aim(nil) }
+    func track(_ event: NSEvent) {
+        let p = root.convert(event.locationInWindow, from: nil)
+        let hh = HomeWindow.headerH + HomeWindow.top
+        if p.y > hh && p.y < hh + HomeWindow.heroH { figure.aim(figure.convert(event.locationInWindow, from: nil)) }
+        else { figure.aim(nil) }
+    }
+
+    func refreshUpdate() {
+        if let r = Updater.available {
+            updateChip.title = "Update to \(r.version)"
+            updateChip.isHidden = false
+        } else {
+            updateChip.isHidden = true
+        }
+        updateChip.needsDisplay = true
+        doLayout()
+        SettingsWindow.current?.refreshUpdate()
+    }
+
+    func reload() {
+        snips.load(HomeWindow.settings.saveDir)
+        doLayout()
+        root.needsDisplay = true
+    }
+
+    func startCapture() {
+        window.orderOut(nil)
+        HomeWindow.onCapture?()
+    }
+
+    func doLayout() {
+        let W = root.bounds.width, H = root.bounds.height, pad: CGFloat = 28
+        let hh = HomeWindow.headerH + HomeWindow.top
+        let by = HomeWindow.top + (HomeWindow.headerH - 30) / 2 - 6
+        settingsBtn.frame = CGRect(x: W - pad - settingsBtn.preferredWidth, y: by, width: settingsBtn.preferredWidth, height: 30)
+        updateChip.frame = CGRect(x: settingsBtn.frame.minX - 8 - updateChip.preferredWidth, y: by, width: updateChip.preferredWidth, height: 30)
+
+        let fw = min(400, max(0, W / 2 - pad))
+        figure.frame = CGRect(x: W - pad - fw, y: hh + 10, width: fw, height: HomeWindow.heroH - 20)
+        figure.isHidden = fw < 180
+        capture.frame = CGRect(x: pad, y: hh + 128, width: capture.preferredWidth + 8, height: 40)
+        let granted = CGPreflightScreenCaptureAccess()
+        allow.isHidden = granted
+        allow.frame = CGRect(x: pad, y: capture.frame.maxY + 14, width: allow.preferredWidth, height: 30)
+
+        let listTop = hh + HomeWindow.heroH + 48
+        openFolder.frame = CGRect(x: W - pad - openFolder.preferredWidth + 8, y: listTop - 38, width: openFolder.preferredWidth, height: 30)
+        scroll.frame = CGRect(x: pad - 4, y: listTop, width: W - 2 * pad + 8, height: max(40, H - listTop))
+        snips.frame.size.width = scroll.contentSize.width
+        snips.relayout()
+    }
+
+    func paintRoot(_ v: NSView) {
+        Theme.surface.setFill(); v.bounds.fill()
+        let W = v.bounds.width, pad: CGFloat = 28
+        let top = HomeWindow.top, hh = HomeWindow.headerH + top
+        // Header (under the transparent title bar, right of the window buttons)
+        let lx: CGFloat = 84
+        drawLogo(CGRect(x: lx, y: top + (HomeWindow.headerH - 26) / 2 - 6, width: 26, height: 26), ring: Theme.dark)
+        let bf = Fonts.sans(15, medium: true)
+        let bs = textSize("SnapNote", bf)
+        let by = top + (HomeWindow.headerH - bs.height) / 2 - 6
+        drawText("SnapNote", at: CGPoint(x: lx + 36, y: by), font: bf, color: Theme.ink)
+        let vs = textSize("v" + appVersion, Fonts.mono(11))
+        drawText("v" + appVersion, at: CGPoint(x: lx + 36 + bs.width + 8, y: by + bs.height - vs.height - 1), font: Fonts.mono(11), color: Theme.inkMuted)
+        Theme.line.setFill(); CGRect(x: 0, y: hh - 1, width: W, height: 1).fill()
+
+        // Hero
+        drawText("Snap it, mark it,", at: CGPoint(x: pad, y: hh + 40), font: Fonts.sans(24, medium: true), color: Theme.ink)
+        drawText("share it with AI.", at: CGPoint(x: pad, y: hh + 72), font: Fonts.sans(24, medium: true), color: Theme.inkMuted)
+        if HomeWindow.hotkeyText != nil {
+            drawText("or press it anywhere", at: CGPoint(x: capture.frame.maxX + 14, y: capture.frame.minY + 12), font: Fonts.sans(12), color: Theme.inkFaint)
+        }
+        if !allow.isHidden {
+            drawText("SnapNote needs this to capture.", at: CGPoint(x: allow.frame.maxX + 12, y: allow.frame.minY + 8), font: Fonts.sans(12), color: Theme.danger)
+        }
+
+        // Recent snips header
+        let ly = scroll.frame.minY - 32
+        drawText("RECENT SNIPS", at: CGPoint(x: pad, y: ly), font: Fonts.mono(11), color: Theme.inkFaint)
+        if !snips.items.isEmpty {
+            let rs = textSize("RECENT SNIPS", Fonts.mono(11))
+            drawText("\(snips.items.count)", at: CGPoint(x: pad + rs.width + 8, y: ly), font: Fonts.mono(11), color: Theme.inkMuted)
+        }
+        Theme.line.setFill(); CGRect(x: pad, y: scroll.frame.minY - 8, width: W - 2 * pad, height: 1).fill()
+    }
+
+    func windowDidBecomeKey(_ notification: Notification) { reload() }
+    func windowDidResize(_ notification: Notification) { doLayout(); root.needsDisplay = true }
+    func windowWillClose(_ notification: Notification) { figure.stop() }
+}
+
+// Settings card: the main switches (they apply at once), the settings file, and updates.
+final class SettingsWindow: NSObject, NSWindowDelegate {
+    static var current: SettingsWindow? = nil
+    let window: UpdateWindowFrame
+    let root = FlippedView()
+    let editFile: LWButton, openFolder: LWButton, updateBtn: LWButton
+    var handlers: [SwitchHandler] = []
+    var updateLine = ""
+
+    static func open() {
+        if let c = current { NSApp.activate(ignoringOtherApps: true); c.window.makeKeyAndOrderFront(nil); return }
+        let w = SettingsWindow()
+        current = w
+        NSApp.activate(ignoringOtherApps: true)
+        if let home = HomeWindow.current?.window, home.isVisible {
+            let f = home.frame
+            w.window.setFrameOrigin(NSPoint(x: f.midX - w.window.frame.width / 2, y: f.maxY - 90 - w.window.frame.height))
+        } else { w.window.center() }
+        w.window.makeKeyAndOrderFront(nil)
+    }
+
+    override init() {
+        let s = HomeWindow.settings!
+        let W: CGFloat = 400, H: CGFloat = 440
+        window = UpdateWindowFrame(contentRect: NSRect(x: 0, y: 0, width: W, height: H),
+                                   styleMask: [.titled, .closable, .fullSizeContentView], backing: .buffered, defer: false)
+        editFile = LWButton("Edit all settings", kind: .secondary)
+        openFolder = LWButton("Open snips folder", kind: .ghost)
+        updateBtn = LWButton("Check for updates", kind: .secondary)
+        super.init()
+        window.isRestorable = false
+        window.titlebarAppearsTransparent = true
+        window.titleVisibility = .hidden
+        window.title = "SnapNote settings"
+        window.isMovableByWindowBackground = true
+        window.isReleasedWhenClosed = false
+        window.appearance = NSAppearance(named: Theme.dark ? .darkAqua : .aqua)
+        window.backgroundColor = Theme.surface
+        window.level = .floating
+        window.collectionBehavior = [.moveToActiveSpace]
+        window.delegate = self
+        window.onEscape = { [weak self] in self?.window.close() }
+        root.frame = NSRect(x: 0, y: 0, width: W, height: H)
+        root.paint = { [weak self] v in self?.paint(v) }
+        window.contentView = root
+
+        var y: CGFloat = 76
+        func add(_ label: String, _ key: String, _ value: Bool, _ apply: @escaping (Bool) -> Void) {
+            let sw = NSSwitch()
+            sw.controlSize = .small
+            sw.state = value ? .on : .off
+            let tf = NSTextField(labelWithString: label)
+            tf.font = Fonts.sans(13)
+            tf.textColor = Theme.ink
+            let h = SwitchHandler { on in apply(on); s.set(key, on ? "true" : "false") }
+            sw.target = h
+            sw.action = #selector(SwitchHandler.changed(_:))
+            handlers.append(h)
+            sw.frame = CGRect(x: 24, y: y, width: 40, height: 22)
+            tf.frame = CGRect(x: 70, y: y + 2, width: W - 94, height: 18)
+            root.addSubview(sw); root.addSubview(tf)
+            y += 36
+        }
+        add("One paste for image and text", "SmartPaste", s.smartPaste) { s.smartPaste = $0 }
+        add("Keep every snip in Recent snips", "KeepHistory", s.keepHistory) { s.keepHistory = $0 }
+        add("Put the note inside the image", "NoteInImage", s.noteInImage) { s.noteInImage = $0 }
+        add("Little animations", "Animations", s.animations) { s.animations = $0; Motion.setting = $0 }
+        add("Look for updates automatically", "CheckForUpdates", s.checkForUpdates) { v in
+            s.checkForUpdates = v
+            if v { Updater.check(manual: false) }
+        }
+        editFile.frame = CGRect(x: 20, y: y + 8, width: editFile.preferredWidth, height: 30)
+        openFolder.frame = CGRect(x: editFile.frame.maxX + 8, y: y + 8, width: openFolder.preferredWidth, height: 30)
+        editFile.action = {
+            let p = Process()
+            p.executableURL = URL(fileURLWithPath: "/usr/bin/open")
+            p.arguments = ["-t", s.url.path]
+            try? p.run()
+        }
+        openFolder.action = {
+            try? FileManager.default.createDirectory(at: s.saveDir, withIntermediateDirectories: true)
+            NSWorkspace.shared.open(s.saveDir)
+        }
+        updateBtn.action = { [weak self] in
+            if let r = Updater.available { UpdateWindow.open(r) }
+            else { self?.updateLine = "Checking ..."; self?.root.needsDisplay = true; Updater.check(manual: true) }
+        }
+        for b in [editFile, openFolder, updateBtn] { root.addSubview(b) }
+        refreshUpdate()
+    }
+
+    func refreshUpdate() {
+        if let r = Updater.available {
+            updateLine = "SnapNote \(r.version) is available."
+            updateBtn.title = "Update to \(r.version)"
+            updateBtn.kind = .primary
+        } else {
+            if let d = Updater.lastChecked {
+                let f = DateFormatter(); f.dateFormat = "HH:mm"
+                updateLine = "Up to date. Checked \(f.string(from: d))."
+            } else { updateLine = "Not checked yet." }
+            updateBtn.title = "Check for updates"
+            updateBtn.kind = .secondary
+        }
+        let W = root.bounds.width, H = root.bounds.height
+        updateBtn.frame = CGRect(x: W - 24 - updateBtn.preferredWidth, y: H - 28 - 30, width: updateBtn.preferredWidth, height: 30)
+        updateBtn.needsDisplay = true
+        root.needsDisplay = true
+    }
+
+    func paint(_ v: NSView) {
+        Theme.surface.setFill(); v.bounds.fill()
+        drawText("Settings", at: CGPoint(x: 24, y: 34), font: Fonts.sans(17, medium: true), color: Theme.ink)
+        let uy = updateBtn.frame.minY - 34
+        Theme.line.setFill(); CGRect(x: 24, y: uy - 18, width: v.bounds.width - 48, height: 1).fill()
+        drawText("UPDATES", at: CGPoint(x: 24, y: uy), font: Fonts.mono(11), color: Theme.inkFaint)
+        drawText("Version " + appVersion, at: CGPoint(x: 24, y: updateBtn.frame.minY - 2), font: Fonts.sans(13, medium: true), color: Theme.ink)
+        drawText(updateLine, at: CGPoint(x: 24, y: updateBtn.frame.minY + 18), font: Fonts.sans(12), color: Updater.available != nil ? Theme.ink : Theme.inkMuted)
+    }
+
+    func windowWillClose(_ notification: Notification) { SettingsWindow.current = nil }
+}
+
+// The home window's line figure (Linework Figure rules): a screen board with four windows on it and a
+// dashed snip outline above. When the pointer comes over the top of the window, the outline glides to the
+// window nearest the pointer and settles onto it; that window lifts a little and its edges darken. When the
+// pointer leaves, everything springs back. On opening, the outline drops in once. Nothing loops by itself.
+final class SnipFigureView: NSView {
+    static let blocks: [[CGFloat]] = [[10, 10, 46, 30], [64, 10, 50, 22], [64, 40, 50, 38], [10, 48, 46, 30]]
+    static let boardW: CGFloat = 124, boardD: CGFloat = 88, boardT: CGFloat = 5, blockT: CGFloat = 3
+    static let c30 = CGFloat(cos(Double.pi / 6))
+    static let rest: [CGFloat] = [30, 22, 64, 44, 40, 0, 0, 0, 0]   // ghost x, y, w, d, z, then each window's lift
+    var x = SnipFigureView.rest, v = [CGFloat](repeating: 0, count: 9), t = SnipFigureView.rest
+    var picked = -1
+    var timer: Timer? = nil
+    var last: TimeInterval = 0
+    override var isFlipped: Bool { return true }
+
+    static func P(_ px: CGFloat, _ py: CGFloat, _ pz: CGFloat) -> CGPoint { return CGPoint(x: (px - py) * c30, y: (px + py) * 0.5 - pz) }
+
+    static let frameRect: CGRect = {
+        var pts: [CGPoint] = []
+        for c in [[0, 0], [boardW, 0], [0, boardD], [boardW, boardD]] { pts.append(P(c[0], c[1], 0)); pts.append(P(c[0], c[1], 64)) }
+        let xs = pts.map { $0.x }, ys = pts.map { $0.y }
+        return CGRect(x: xs.min()! - 4, y: ys.min()! - 4, width: xs.max()! - xs.min()! + 8, height: ys.max()! - ys.min()! + 8)
+    }()
+
+    func map() -> (k: CGFloat, ox: CGFloat, oy: CGFloat) {
+        let f = SnipFigureView.frameRect
+        let k = min(bounds.width / f.width, bounds.height / f.height)
+        return (k, (bounds.width - f.width * k) / 2 - f.minX * k, (bounds.height - f.height * k) / 2 - f.minY * k)
+    }
+
+    func dropIn() {
+        t = SnipFigureView.rest; x = SnipFigureView.rest; picked = -1
+        if Motion.on { x[4] = 110; v = [CGFloat](repeating: 0, count: 9); run() }
+        needsDisplay = true
+    }
+
+    // p: pointer in this view's coordinates, or nil when it's away
+    func aim(_ p: CGPoint?) {
+        guard let p = p else {
+            t = SnipFigureView.rest; picked = -1; run(); return
+        }
+        let m = map()
+        let sx = (p.x - m.ox) / m.k, sy = (p.y - m.oy) / m.k + SnipFigureView.boardT
+        let a = sx / SnipFigureView.c30, b = 2 * sy
+        let fx = (a + b) / 2, fy = (b - a) / 2
+        var best = 0; var bd = CGFloat.greatestFiniteMagnitude
+        for (i, bl) in SnipFigureView.blocks.enumerated() {
+            let d = pow(fx - (bl[0] + bl[2] / 2), 2) + pow(fy - (bl[1] + bl[3] / 2), 2)
+            if d < bd { bd = d; best = i }
+        }
+        if best == picked { return }
+        picked = best
+        let bl = SnipFigureView.blocks[best], lift: CGFloat = 7
+        t = [bl[0] - 4, bl[1] - 4, bl[2] + 8, bl[3] + 8, SnipFigureView.boardT + SnipFigureView.blockT + lift + 3, 0, 0, 0, 0]
+        t[5 + best] = lift
+        run()
+    }
+
+    func run() {
+        if !Motion.on { x = t; v = [CGFloat](repeating: 0, count: 9); needsDisplay = true; return }
+        if timer != nil { return }
+        last = Date.timeIntervalSinceReferenceDate
+        let tm = Timer(timeInterval: 1.0 / 60, repeats: true) { [weak self] _ in self?.step() }
+        RunLoop.main.add(tm, forMode: .common)
+        timer = tm
+    }
+    func stop() { timer?.invalidate(); timer = nil }
+
+    func step() {
+        let now = Date.timeIntervalSinceReferenceDate
+        let dt = CGFloat(min(0.032, max(0.001, now - last)))
+        last = now
+        let kk: CGFloat = 190, c = 2 * sqrt(kk) * 0.72
+        var moving = false
+        for i in 0..<9 {
+            let a = kk * (t[i] - x[i]) - c * v[i]
+            v[i] += a * dt; x[i] += v[i] * dt
+            if abs(t[i] - x[i]) > 0.01 || abs(v[i]) > 0.01 { moving = true } else { x[i] = t[i]; v[i] = 0 }
+        }
+        needsDisplay = true
+        if !moving { stop() }
+    }
+
+    override func draw(_ dirtyRect: NSRect) {
+        let m = map()
+        func S(_ px: CGFloat, _ py: CGFloat, _ pz: CGFloat) -> CGPoint {
+            let q = SnipFigureView.P(px, py, pz); return CGPoint(x: m.ox + q.x * m.k, y: m.oy + q.y * m.k)
+        }
+        let strong = Theme.dark ? rgb("#7a7a84") : rgb("#9f9fa8")
+        let fine = Theme.dark ? rgb("#4a4a52") : rgb("#c4c4cb")
+        let soft = Theme.dark ? rgb("#2c2c32") : rgb("#e2e2e6")
+        let sw: CGFloat = 0.9
+        func poly(_ pts: [CGPoint], _ fill: NSColor, _ edge: NSColor) {
+            let p = NSBezierPath(); p.move(to: pts[0]); for q in pts.dropFirst() { p.line(to: q) }; p.close()
+            fill.setFill(); p.fill(); edge.setStroke(); p.lineWidth = sw; p.lineJoinStyle = .round; p.stroke()
+        }
+        func box(_ bx: CGFloat, _ by: CGFloat, _ bz: CGFloat, _ w: CGFloat, _ d: CGFloat, _ th: CGFloat, _ hot: Bool) {
+            let e = hot ? Theme.inkMuted : strong
+            poly([S(bx, by + d, bz), S(bx + w, by + d, bz), S(bx + w, by + d, bz + th), S(bx, by + d, bz + th)], Theme.surface, e)
+            poly([S(bx + w, by, bz), S(bx + w, by + d, bz), S(bx + w, by + d, bz + th), S(bx + w, by, bz + th)], soft, e)
+            poly([S(bx, by, bz + th), S(bx + w, by, bz + th), S(bx + w, by + d, bz + th), S(bx, by + d, bz + th)], Theme.surface, e)
+        }
+        func line(_ a: CGPoint, _ b: CGPoint, _ c: NSColor, dashed: Bool = false, width: CGFloat = 0.9) {
+            let p = NSBezierPath(); p.move(to: a); p.line(to: b); p.lineWidth = width; p.lineCapStyle = .round
+            if dashed { p.setLineDash([3, 3], count: 2, phase: 0) }
+            c.setStroke(); p.stroke()
+        }
+
+        box(0, 0, 0, SnipFigureView.boardW, SnipFigureView.boardD, SnipFigureView.boardT, false)
+        for i in [0, 1, 3, 2] {
+            let b = SnipFigureView.blocks[i]
+            let z = SnipFigureView.boardT + x[5 + i]
+            box(b[0], b[1], z, b[2], b[3], SnipFigureView.blockT, i == picked && x[5 + i] > 4)
+            let tz = z + SnipFigureView.blockT
+            line(S(b[0], b[1] + 6, tz), S(b[0] + b[2], b[1] + 6, tz), fine)
+            let rows = Int((b[3] - 12) / 7)
+            if rows > 0 {
+                for r in 0..<rows {
+                    let len = (b[2] - 12) * (r % 2 == 0 ? 0.8 : 0.55)
+                    let yy = b[1] + 12 + CGFloat(r) * 7
+                    line(S(b[0] + 6, yy, tz), S(b[0] + 6 + len, yy, tz), fine)
+                }
+            }
+        }
+        // the dashed snip outline, with crop marks on its top corners
+        let gx = x[0], gy = x[1], gw = x[2], gd = x[3], gz = x[4], gt: CGFloat = 6
+        let lo = [S(gx, gy, gz), S(gx + gw, gy, gz), S(gx + gw, gy + gd, gz), S(gx, gy + gd, gz)]
+        let hi = [S(gx, gy, gz + gt), S(gx + gw, gy, gz + gt), S(gx + gw, gy + gd, gz + gt), S(gx, gy + gd, gz + gt)]
+        for i in 0..<4 {
+            line(lo[i], lo[(i + 1) % 4], fine, dashed: true)
+            line(hi[i], hi[(i + 1) % 4], fine, dashed: true)
+            line(lo[i], hi[i], fine, dashed: true)
+        }
+        let mk = picked >= 0 ? Theme.inkMuted : strong
+        let L = min(10, min(gw, gd) / 3), tz = gz + gt
+        for (c, dx, dy) in [((gx, gy), L, L), ((gx + gw, gy), -L, L), ((gx, gy + gd), L, -L), ((gx + gw, gy + gd), -L, -L)] {
+            let p = NSBezierPath()
+            p.move(to: S(c.0, c.1 + dy, tz)); p.line(to: S(c.0, c.1, tz)); p.line(to: S(c.0 + dx, c.1, tz))
+            p.lineWidth = sw * 1.4; p.lineCapStyle = .round; p.lineJoinStyle = .round
+            mk.setStroke(); p.stroke()
+        }
+    }
+}
+
+final class SwitchHandler: NSObject {
+    let fn: (Bool) -> Void
+    init(_ fn: @escaping (Bool) -> Void) { self.fn = fn }
+    @objc func changed(_ sender: NSSwitch) { fn(sender.state == .on) }
+}
+
 // MARK: - Screen capture
 
 enum Capture {
@@ -2340,6 +3345,13 @@ final class AppController: NSObject, NSApplicationDelegate {
         return sup
     }
 
+    // SnapNote never restores windows. Without these, AppKit saves window state on quit and encrypts it
+    // with a key in the login Keychain ("Apple Persistent State Encryption"). The app is signed for this
+    // Mac only, so every rebuild looks like a new app to the Keychain and macOS asks for the password again.
+    func applicationSupportsSecureRestorableState(_ app: NSApplication) -> Bool { return true }
+    func application(_ app: NSApplication, shouldSaveSecureApplicationState coder: NSCoder) -> Bool { return false }
+    func application(_ app: NSApplication, shouldRestoreSecureApplicationState coder: NSCoder) -> Bool { return false }
+
     func applicationDidFinishLaunching(_ notification: Notification) {
         settings = Settings(url: folder.appendingPathComponent("settings.ini"))
         Log.url = folder.appendingPathComponent("snapnote.log")
@@ -2371,14 +3383,34 @@ final class AppController: NSObject, NSApplicationDelegate {
             Toast.show("No hotkey available", settings.hotkey + " and the backups are taken. Pick another in settings.ini. You can still capture from the menu bar icon.", ms: 9000, error: true)
         } else if hotkeyText!.lowercased() != settings.hotkey.lowercased() {
             Toast.show("Using " + prettyHotkey(hotkeyText!) + " to capture", settings.hotkey + " is taken by another app, so SnapNote is using " + hotkeyText! + ". Change it in settings.ini.", ms: 8000)
-        } else {
-            Toast.show("SnapNote is running", "Press " + prettyHotkey(hotkeyText!) + " to capture. " + tagline, ms: 5000)
         }
-        if !CGPreflightScreenCaptureAccess() { CGRequestScreenCaptureAccess() }
+
+        // Updates: a quiet check shortly after start and every few hours (CheckForUpdates in settings.ini).
+        Updater.onChange = { [weak self] in
+            self?.buildStatusMenu()
+            HomeWindow.current?.refreshUpdate()
+        }
+        Updater.start(folder: folder, auto: settings.checkForUpdates)
+
+        // Opening SnapNote shows its home window; capturing only starts when you ask (button, menu or hotkey).
+        // Started as a login item, it just sits in the menu bar.
+        HomeWindow.settings = settings
+        HomeWindow.hotkeyText = hotkeyText
+        HomeWindow.onCapture = { [weak self] in self?.startCapture() }
+        let ev = NSAppleEventManager.shared().currentAppleEvent
+        let atLogin = ev?.paramDescriptor(forKeyword: AEKeyword(keyAEPropData))?.enumCodeValue == OSType(keyAELaunchedAsLogInItem)
+        Log.write("launched" + (atLogin ? " as a login item" : ""))
+        if atLogin {
+            if let hk = hotkeyText, hk.lowercased() == settings.hotkey.lowercased() {
+                Toast.show("SnapNote is running", "Press " + prettyHotkey(hk) + " to capture. " + tagline, ms: 5000)
+            }
+        } else {
+            HomeWindow.open()
+        }
     }
 
     func applicationShouldHandleReopen(_ sender: NSApplication, hasVisibleWindows flag: Bool) -> Bool {
-        startCapture()   // opening SnapNote.app again starts a capture
+        HomeWindow.open()   // opening SnapNote.app again shows its window; it never starts a capture by itself
         return false
     }
 
@@ -2407,6 +3439,9 @@ final class AppController: NSObject, NSApplicationDelegate {
 
     func buildStatusMenu() {
         let m = NSMenu()
+        let home = NSMenuItem(title: "Open SnapNote", action: #selector(openHome), keyEquivalent: "")
+        home.target = self
+        m.addItem(home)
         let cap = NSMenuItem(title: "Capture" + (hotkeyText.map { "   " + prettyHotkey($0) } ?? ""), action: #selector(captureMenu), keyEquivalent: "")
         cap.target = self
         m.addItem(cap)
@@ -2417,6 +3452,12 @@ final class AppController: NSObject, NSApplicationDelegate {
             m.addItem(it)
         }
         m.addItem(NSMenuItem.separator())
+        let up = NSMenuItem(title: Updater.available.map { "Update to \($0.version)\u{2026}" } ?? "Check for updates", action: #selector(updateMenu), keyEquivalent: "")
+        up.target = self
+        if Updater.available != nil {
+            up.attributedTitle = NSAttributedString(string: up.title, attributes: [.font: NSFont.systemFont(ofSize: NSFont.menuFont(ofSize: 0).pointSize, weight: .semibold)])
+        }
+        m.addItem(up)
         let q = NSMenuItem(title: "Quit SnapNote", action: #selector(quit), keyEquivalent: "")
         q.target = self
         m.addItem(q)
@@ -2469,6 +3510,10 @@ final class AppController: NSObject, NSApplicationDelegate {
         p.executableURL = URL(fileURLWithPath: "/usr/bin/open")
         p.arguments = ["-t", settings.url.path]
         try? p.run()
+    }
+    @objc func openHome() { HomeWindow.open() }
+    @objc func updateMenu() {
+        if let r = Updater.available { UpdateWindow.open(r) } else { Updater.check(manual: true) }
     }
     @objc func openFolder() { NSWorkspace.shared.open(folder) }
     @objc func quit() { SmartPaste.disarm(); NSApp.terminate(nil) }
@@ -2523,7 +3568,16 @@ final class AppController: NSObject, NSApplicationDelegate {
         return out
     }
 
+    // The hotkey, the menu bar menu and the home window's Capture button all come here.
+    var homeWasOpen = false
     func startCapture() {
+        if editor == nil && overlay == nil && !capturing && HomeWindow.isOpen {
+            // Hide the home window first so it isn't in the screenshot.
+            homeWasOpen = true
+            HomeWindow.hideForCapture()
+            DispatchQueue.main.asyncAfter(deadline: .now() + .milliseconds(250)) { [weak self] in self?.startCapture() }
+            return
+        }
         if let e = editor {
             NSApp.activate(ignoringOtherApps: true)
             e.window.makeKeyAndOrderFront(nil)
@@ -2535,6 +3589,7 @@ final class AppController: NSObject, NSApplicationDelegate {
             Toast.show("Allow screen recording",
                        "Turn on SnapNote under System Settings > Privacy & Security > Screen & System Audio Recording, then quit SnapNote and open it again.",
                        ms: 12000, error: true)
+            backHome()
             return
         }
         SmartPaste.disarm()
@@ -2548,6 +3603,7 @@ final class AppController: NSObject, NSApplicationDelegate {
             s.capturing = false
             guard let shot = img else {
                 Log.write("capture failed (" + how + ")")
+                s.backHome()
                 Toast.show("Could not capture the screen", "Check Screen Recording permission for SnapNote in System Settings > Privacy & Security, then quit and reopen SnapNote.", ms: 12000, error: true)
                 return
             }
@@ -2558,6 +3614,7 @@ final class AppController: NSObject, NSApplicationDelegate {
                 Toast.show("The screen came back black",
                            "macOS isn't letting SnapNote see the screen yet. In System Settings > Privacy & Security > Screen & System Audio Recording, remove SnapNote with the minus button, add SnapNote.app again with plus, then quit and reopen SnapNote.",
                            ms: 16000, error: true)
+                s.backHome()
                 return
             }
             s.showOverlay(shot, screen, wins)
@@ -2579,7 +3636,7 @@ final class AppController: NSObject, NSApplicationDelegate {
         v.done = { [weak self, weak w] r in
             w?.orderOut(nil)
             self?.overlay = nil
-            if r.width >= 2 && r.height >= 2 { self?.openEditor(shot, screen, r) }
+            if r.width >= 2 && r.height >= 2 { self?.openEditor(shot, screen, r) } else { self?.backHome() }
         }
         w.contentView = v
         overlay = w
@@ -2587,6 +3644,10 @@ final class AppController: NSObject, NSApplicationDelegate {
         NSApp.activate(ignoringOtherApps: true)
         w.makeKeyAndOrderFront(nil)
         w.makeFirstResponder(v)
+    }
+
+    func backHome() {
+        if homeWasOpen { homeWasOpen = false; HomeWindow.open() } else { HomeWindow.refreshIfOpen() }
     }
 
     func openEditor(_ shot: CGImage, _ screen: NSScreen, _ sel: CGRect) {
@@ -2599,6 +3660,8 @@ final class AppController: NSObject, NSApplicationDelegate {
         let ed = Editor(image: crop, scale: sc, screen: screen, settings: settings)
         ed.onClose = { [weak self] in
             self?.editor = nil
+            // Let the paper plane / tray animation finish before the home window comes back.
+            DispatchQueue.main.asyncAfter(deadline: .now() + ((self?.homeWasOpen ?? false) ? 1.2 : 0.05)) { self?.backHome() }
             if NSApp.activationPolicy() != .accessory { NSApp.setActivationPolicy(.accessory) }   // back to the menu bar only
         }
         editor = ed
@@ -2619,6 +3682,8 @@ final class AppController: NSObject, NSApplicationDelegate {
     }
 }
 
+// Turn off "reopen windows" for SnapNote so nothing is saved (or encrypted with a Keychain key) on quit.
+UserDefaults.standard.set(false, forKey: "NSQuitAlwaysKeepsWindows")
 let application = NSApplication.shared
 let controller = AppController()
 application.delegate = controller
