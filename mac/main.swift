@@ -2785,13 +2785,11 @@ final class HomeWindow: NSObject, NSWindowDelegate {
 
     let window: HomeWindowFrame
     let root = FlippedView()
-    let side = FlippedView()
     let scroll = NSScrollView()
     let snips = SnipsView()
-    let capture: LWButton, openFolder: LWButton, editSettings: LWButton, updateBtn: LWButton, allow: LWButton
-    var switches: [(NSSwitch, NSTextField)] = []
-    var updateLine = ""
-    static let headerH: CGFloat = 64, sideW: CGFloat = 300
+    let figure = SnipFigureView()
+    let capture: LWButton, openFolder: LWButton, settingsBtn: LWButton, updateChip: LWButton, allow: LWButton
+    static let headerH: CGFloat = 64, heroH: CGFloat = 250, top: CGFloat = 12
 
     static var isOpen: Bool { return current?.window.isVisible ?? false }
 
@@ -2803,6 +2801,7 @@ final class HomeWindow: NSObject, NSWindowDelegate {
         NSApp.activate(ignoringOtherApps: true)
         if !h.window.isVisible { h.window.center() }
         h.window.makeKeyAndOrderFront(nil)
+        h.figure.dropIn()
     }
     static func hideForCapture() { current?.window.orderOut(nil) }
     static func refreshIfOpen() { if isOpen { current?.reload() } }
@@ -2810,13 +2809,13 @@ final class HomeWindow: NSObject, NSWindowDelegate {
     override init() {
         let s = HomeWindow.settings!
         let vf = (NSScreen.main ?? NSScreen.screens[0]).visibleFrame
-        let W = min(940, vf.width - 40), H = min(620, vf.height - 40)
+        let W = min(900, vf.width - 40), H = min(640, vf.height - 40)
         window = HomeWindowFrame(contentRect: NSRect(x: 0, y: 0, width: W, height: H),
                                  styleMask: [.titled, .closable, .miniaturizable, .resizable, .fullSizeContentView], backing: .buffered, defer: false)
         capture = LWButton("Capture", kind: .primary)
         openFolder = LWButton("Open folder", kind: .ghost)
-        editSettings = LWButton("Edit all settings", kind: .secondary)
-        updateBtn = LWButton("Check for updates", kind: .secondary)
+        settingsBtn = LWButton("Settings", kind: .secondary)
+        updateChip = LWButton("Update", kind: .primary)
         allow = LWButton("Allow Screen Recording", kind: .secondary)
         super.init()
         window.isRestorable = false
@@ -2824,14 +2823,16 @@ final class HomeWindow: NSObject, NSWindowDelegate {
         window.titlebarAppearsTransparent = true
         window.titleVisibility = .hidden
         window.isReleasedWhenClosed = false
-        window.minSize = NSSize(width: 720, height: 480)
+        window.minSize = NSSize(width: 640, height: 480)
         window.appearance = NSAppearance(named: Theme.dark ? .darkAqua : .aqua)
         window.backgroundColor = Theme.surface
         window.collectionBehavior = [.moveToActiveSpace]
+        window.acceptsMouseMovedEvents = true
         window.delegate = self
         window.onKey = { [weak self] e in
             if e.keyCode == 53 { self?.window.close(); return true }                  // Esc
             if e.keyCode == 36 || e.keyCode == 76 { self?.startCapture(); return true } // Return
+            if e.modifierFlags.contains(.command) && e.charactersIgnoringModifiers == "," { SettingsWindow.open(); return true }
             return false
         }
 
@@ -2852,6 +2853,20 @@ final class HomeWindow: NSObject, NSWindowDelegate {
         }
         capture.hint = HomeWindow.hotkeyText.map { prettyHotkey($0) }
         capture.action = { [weak self] in self?.startCapture() }
+        settingsBtn.icon = { r, c in
+            let k = r.width / 16
+            let ys: [CGFloat] = [4.5, 8, 11.5], xs: [CGFloat] = [10.5, 5.5, 9]
+            for i in 0..<3 {
+                let l = NSBezierPath()
+                l.move(to: CGPoint(x: r.minX + 2.5 * k, y: r.minY + ys[i] * k)); l.line(to: CGPoint(x: r.minX + 13.5 * k, y: r.minY + ys[i] * k))
+                l.lineWidth = 1.25; l.lineCapStyle = .round; c.setStroke(); l.stroke()
+                let o = NSBezierPath(ovalIn: CGRect(x: r.minX + (xs[i] - 1.75) * k, y: r.minY + (ys[i] - 1.75) * k, width: 3.5 * k, height: 3.5 * k))
+                Theme.surface.setFill(); o.fill(); o.lineWidth = 1.25; c.setStroke(); o.stroke()
+            }
+        }
+        settingsBtn.action = { SettingsWindow.open() }
+        updateChip.isHidden = true
+        updateChip.action = { if let r = Updater.available { UpdateWindow.open(r) } }
         openFolder.action = {
             try? FileManager.default.createDirectory(at: s.saveDir, withIntermediateDirectories: true)
             NSWorkspace.shared.open(s.saveDir)
@@ -2859,9 +2874,10 @@ final class HomeWindow: NSObject, NSWindowDelegate {
         allow.action = { [weak self] in
             CGRequestScreenCaptureAccess()
             if let u = URL(string: "x-apple.systempreferences:com.apple.preference.security?Privacy_ScreenCapture") { NSWorkspace.shared.open(u) }
-            self?.root.needsDisplay = true
+            self?.doLayout(); self?.root.needsDisplay = true
         }
-        for b in [capture, openFolder, allow] { root.addSubview(b) }
+        for b in [capture, openFolder, settingsBtn, updateChip, allow] { root.addSubview(b) }
+        root.addSubview(figure)
 
         scroll.drawsBackground = false
         scroll.hasVerticalScroller = true
@@ -2871,46 +2887,195 @@ final class HomeWindow: NSObject, NSWindowDelegate {
         snips.onOpen = { NSWorkspace.shared.open($0) }
         root.addSubview(scroll)
 
-        side.paint = { [weak self] v in self?.paintSide(v) }
-        root.addSubview(side)
-        addSwitch("One paste for image and text", "SmartPaste", s.smartPaste) { s.smartPaste = $0 }
-        addSwitch("Keep every snip here", "KeepHistory", s.keepHistory) { s.keepHistory = $0 }
-        addSwitch("Put the note inside the image", "NoteInImage", s.noteInImage) { s.noteInImage = $0 }
-        addSwitch("Little animations", "Animations", s.animations) { s.animations = $0; Motion.setting = $0 }
-        addSwitch("Look for updates automatically", "CheckForUpdates", s.checkForUpdates) { v in
+        // The figure answers the pointer anywhere over the top part of the window.
+        root.addTrackingArea(NSTrackingArea(rect: .zero, options: [.mouseMoved, .mouseEnteredAndExited, .activeInKeyWindow, .inVisibleRect], owner: self, userInfo: nil))
+    }
+
+    @objc(mouseMoved:) func mouseMoved(with event: NSEvent) { track(event) }
+    @objc(mouseEntered:) func mouseEntered(with event: NSEvent) { track(event) }
+    @objc(mouseExited:) func mouseExited(with event: NSEvent) { figure.aim(nil) }
+    func track(_ event: NSEvent) {
+        let p = root.convert(event.locationInWindow, from: nil)
+        let hh = HomeWindow.headerH + HomeWindow.top
+        if p.y > hh && p.y < hh + HomeWindow.heroH { figure.aim(figure.convert(event.locationInWindow, from: nil)) }
+        else { figure.aim(nil) }
+    }
+
+    func refreshUpdate() {
+        if let r = Updater.available {
+            updateChip.title = "Update to \(r.version)"
+            updateChip.isHidden = false
+        } else {
+            updateChip.isHidden = true
+        }
+        updateChip.needsDisplay = true
+        doLayout()
+        SettingsWindow.current?.refreshUpdate()
+    }
+
+    func reload() {
+        snips.load(HomeWindow.settings.saveDir)
+        doLayout()
+        root.needsDisplay = true
+    }
+
+    func startCapture() {
+        window.orderOut(nil)
+        HomeWindow.onCapture?()
+    }
+
+    func doLayout() {
+        let W = root.bounds.width, H = root.bounds.height, pad: CGFloat = 28
+        let hh = HomeWindow.headerH + HomeWindow.top
+        let by = HomeWindow.top + (HomeWindow.headerH - 30) / 2 - 6
+        settingsBtn.frame = CGRect(x: W - pad - settingsBtn.preferredWidth, y: by, width: settingsBtn.preferredWidth, height: 30)
+        updateChip.frame = CGRect(x: settingsBtn.frame.minX - 8 - updateChip.preferredWidth, y: by, width: updateChip.preferredWidth, height: 30)
+
+        let fw = min(400, max(0, W / 2 - pad))
+        figure.frame = CGRect(x: W - pad - fw, y: hh + 10, width: fw, height: HomeWindow.heroH - 20)
+        figure.isHidden = fw < 180
+        capture.frame = CGRect(x: pad, y: hh + 128, width: capture.preferredWidth + 8, height: 40)
+        let granted = CGPreflightScreenCaptureAccess()
+        allow.isHidden = granted
+        allow.frame = CGRect(x: pad, y: capture.frame.maxY + 14, width: allow.preferredWidth, height: 30)
+
+        let listTop = hh + HomeWindow.heroH + 48
+        openFolder.frame = CGRect(x: W - pad - openFolder.preferredWidth + 8, y: listTop - 38, width: openFolder.preferredWidth, height: 30)
+        scroll.frame = CGRect(x: pad - 4, y: listTop, width: W - 2 * pad + 8, height: max(40, H - listTop))
+        snips.frame.size.width = scroll.contentSize.width
+        snips.relayout()
+    }
+
+    func paintRoot(_ v: NSView) {
+        Theme.surface.setFill(); v.bounds.fill()
+        let W = v.bounds.width, pad: CGFloat = 28
+        let top = HomeWindow.top, hh = HomeWindow.headerH + top
+        // Header (under the transparent title bar, right of the window buttons)
+        let lx: CGFloat = 84
+        drawLogo(CGRect(x: lx, y: top + (HomeWindow.headerH - 26) / 2 - 6, width: 26, height: 26), ring: Theme.dark)
+        let bf = Fonts.sans(15, medium: true)
+        let bs = textSize("SnapNote", bf)
+        let by = top + (HomeWindow.headerH - bs.height) / 2 - 6
+        drawText("SnapNote", at: CGPoint(x: lx + 36, y: by), font: bf, color: Theme.ink)
+        let vs = textSize("v" + appVersion, Fonts.mono(11))
+        drawText("v" + appVersion, at: CGPoint(x: lx + 36 + bs.width + 8, y: by + bs.height - vs.height - 1), font: Fonts.mono(11), color: Theme.inkMuted)
+        Theme.line.setFill(); CGRect(x: 0, y: hh - 1, width: W, height: 1).fill()
+
+        // Hero
+        drawText("Snap it, mark it,", at: CGPoint(x: pad, y: hh + 40), font: Fonts.sans(24, medium: true), color: Theme.ink)
+        drawText("share it with AI.", at: CGPoint(x: pad, y: hh + 72), font: Fonts.sans(24, medium: true), color: Theme.inkMuted)
+        if HomeWindow.hotkeyText != nil {
+            drawText("or press it anywhere", at: CGPoint(x: capture.frame.maxX + 14, y: capture.frame.minY + 12), font: Fonts.sans(12), color: Theme.inkFaint)
+        }
+        if !allow.isHidden {
+            drawText("SnapNote needs this to capture.", at: CGPoint(x: allow.frame.maxX + 12, y: allow.frame.minY + 8), font: Fonts.sans(12), color: Theme.danger)
+        }
+
+        // Recent snips header
+        let ly = scroll.frame.minY - 32
+        drawText("RECENT SNIPS", at: CGPoint(x: pad, y: ly), font: Fonts.mono(11), color: Theme.inkFaint)
+        if !snips.items.isEmpty {
+            let rs = textSize("RECENT SNIPS", Fonts.mono(11))
+            drawText("\(snips.items.count)", at: CGPoint(x: pad + rs.width + 8, y: ly), font: Fonts.mono(11), color: Theme.inkMuted)
+        }
+        Theme.line.setFill(); CGRect(x: pad, y: scroll.frame.minY - 8, width: W - 2 * pad, height: 1).fill()
+    }
+
+    func windowDidBecomeKey(_ notification: Notification) { reload() }
+    func windowDidResize(_ notification: Notification) { doLayout(); root.needsDisplay = true }
+    func windowWillClose(_ notification: Notification) { figure.stop() }
+}
+
+// Settings card: the main switches (they apply at once), the settings file, and updates.
+final class SettingsWindow: NSObject, NSWindowDelegate {
+    static var current: SettingsWindow? = nil
+    let window: UpdateWindowFrame
+    let root = FlippedView()
+    let editFile: LWButton, openFolder: LWButton, updateBtn: LWButton
+    var handlers: [SwitchHandler] = []
+    var updateLine = ""
+
+    static func open() {
+        if let c = current { NSApp.activate(ignoringOtherApps: true); c.window.makeKeyAndOrderFront(nil); return }
+        let w = SettingsWindow()
+        current = w
+        NSApp.activate(ignoringOtherApps: true)
+        if let home = HomeWindow.current?.window, home.isVisible {
+            let f = home.frame
+            w.window.setFrameOrigin(NSPoint(x: f.midX - w.window.frame.width / 2, y: f.maxY - 90 - w.window.frame.height))
+        } else { w.window.center() }
+        w.window.makeKeyAndOrderFront(nil)
+    }
+
+    override init() {
+        let s = HomeWindow.settings!
+        let W: CGFloat = 400, H: CGFloat = 440
+        window = UpdateWindowFrame(contentRect: NSRect(x: 0, y: 0, width: W, height: H),
+                                   styleMask: [.titled, .closable, .fullSizeContentView], backing: .buffered, defer: false)
+        editFile = LWButton("Edit all settings", kind: .secondary)
+        openFolder = LWButton("Open snips folder", kind: .ghost)
+        updateBtn = LWButton("Check for updates", kind: .secondary)
+        super.init()
+        window.isRestorable = false
+        window.titlebarAppearsTransparent = true
+        window.titleVisibility = .hidden
+        window.title = "SnapNote settings"
+        window.isMovableByWindowBackground = true
+        window.isReleasedWhenClosed = false
+        window.appearance = NSAppearance(named: Theme.dark ? .darkAqua : .aqua)
+        window.backgroundColor = Theme.surface
+        window.level = .floating
+        window.collectionBehavior = [.moveToActiveSpace]
+        window.delegate = self
+        window.onEscape = { [weak self] in self?.window.close() }
+        root.frame = NSRect(x: 0, y: 0, width: W, height: H)
+        root.paint = { [weak self] v in self?.paint(v) }
+        window.contentView = root
+
+        var y: CGFloat = 76
+        func add(_ label: String, _ key: String, _ value: Bool, _ apply: @escaping (Bool) -> Void) {
+            let sw = NSSwitch()
+            sw.controlSize = .small
+            sw.state = value ? .on : .off
+            let tf = NSTextField(labelWithString: label)
+            tf.font = Fonts.sans(13)
+            tf.textColor = Theme.ink
+            let h = SwitchHandler { on in apply(on); s.set(key, on ? "true" : "false") }
+            sw.target = h
+            sw.action = #selector(SwitchHandler.changed(_:))
+            handlers.append(h)
+            sw.frame = CGRect(x: 24, y: y, width: 40, height: 22)
+            tf.frame = CGRect(x: 70, y: y + 2, width: W - 94, height: 18)
+            root.addSubview(sw); root.addSubview(tf)
+            y += 36
+        }
+        add("One paste for image and text", "SmartPaste", s.smartPaste) { s.smartPaste = $0 }
+        add("Keep every snip in Recent snips", "KeepHistory", s.keepHistory) { s.keepHistory = $0 }
+        add("Put the note inside the image", "NoteInImage", s.noteInImage) { s.noteInImage = $0 }
+        add("Little animations", "Animations", s.animations) { s.animations = $0; Motion.setting = $0 }
+        add("Look for updates automatically", "CheckForUpdates", s.checkForUpdates) { v in
             s.checkForUpdates = v
             if v { Updater.check(manual: false) }
         }
-        editSettings.action = {
+        editFile.frame = CGRect(x: 20, y: y + 8, width: editFile.preferredWidth, height: 30)
+        openFolder.frame = CGRect(x: editFile.frame.maxX + 8, y: y + 8, width: openFolder.preferredWidth, height: 30)
+        editFile.action = {
             let p = Process()
             p.executableURL = URL(fileURLWithPath: "/usr/bin/open")
             p.arguments = ["-t", s.url.path]
             try? p.run()
         }
+        openFolder.action = {
+            try? FileManager.default.createDirectory(at: s.saveDir, withIntermediateDirectories: true)
+            NSWorkspace.shared.open(s.saveDir)
+        }
         updateBtn.action = { [weak self] in
             if let r = Updater.available { UpdateWindow.open(r) }
-            else { self?.updateLine = "Checking ..."; self?.side.needsDisplay = true; Updater.check(manual: true) }
+            else { self?.updateLine = "Checking ..."; self?.root.needsDisplay = true; Updater.check(manual: true) }
         }
-        side.addSubview(editSettings)
-        side.addSubview(updateBtn)
+        for b in [editFile, openFolder, updateBtn] { root.addSubview(b) }
+        refreshUpdate()
     }
-
-    func addSwitch(_ label: String, _ key: String, _ value: Bool, _ apply: @escaping (Bool) -> Void) {
-        let sw = NSSwitch()
-        sw.controlSize = .small
-        sw.state = value ? .on : .off
-        let tf = NSTextField(labelWithString: label)
-        tf.font = Fonts.sans(13)
-        tf.textColor = Theme.ink
-        let handler = SwitchHandler { on in apply(on); HomeWindow.settings.set(key, on ? "true" : "false") }
-        sw.target = handler
-        sw.action = #selector(SwitchHandler.changed(_:))
-        handlers.append(handler)
-        side.addSubview(sw)
-        side.addSubview(tf)
-        switches.append((sw, tf))
-    }
-    var handlers: [SwitchHandler] = []
 
     func refreshUpdate() {
         if let r = Updater.available {
@@ -2925,97 +3090,167 @@ final class HomeWindow: NSObject, NSWindowDelegate {
             updateBtn.title = "Check for updates"
             updateBtn.kind = .secondary
         }
+        let W = root.bounds.width, H = root.bounds.height
+        updateBtn.frame = CGRect(x: W - 24 - updateBtn.preferredWidth, y: H - 28 - 30, width: updateBtn.preferredWidth, height: 30)
         updateBtn.needsDisplay = true
-        doLayout()
-        side.needsDisplay = true
-    }
-
-    func reload() {
-        snips.load(HomeWindow.settings.saveDir)
         root.needsDisplay = true
     }
 
-    func startCapture() {
-        window.orderOut(nil)
-        HomeWindow.onCapture?()
-    }
-
-    func doLayout() {
-        let W = root.bounds.width, H = root.bounds.height, pad: CGFloat = 28
-        let hh = HomeWindow.headerH + 12, sw = HomeWindow.sideW
-        side.frame = CGRect(x: W - sw, y: hh, width: sw, height: H - hh)
-        let left = pad, right = W - sw - pad
-        capture.frame = CGRect(x: left, y: hh + 104, width: capture.preferredWidth + 8, height: 40)
-        let granted = CGPreflightScreenCaptureAccess()
-        allow.isHidden = granted
-        allow.frame = CGRect(x: capture.frame.maxX + 12, y: hh + 108, width: allow.preferredWidth, height: 32)
-        let listTop = capture.frame.maxY + 64
-        openFolder.frame = CGRect(x: right - openFolder.preferredWidth + 8, y: listTop - 38, width: openFolder.preferredWidth, height: 30)
-        scroll.frame = CGRect(x: left - 4, y: listTop, width: right - left + 8, height: max(40, H - listTop))
-        snips.frame.size.width = scroll.contentSize.width
-        snips.relayout()
-
-        var y: CGFloat = 52
-        for (s, t) in switches {
-            s.frame = CGRect(x: 20, y: y + 2, width: 40, height: 22)
-            t.frame = CGRect(x: 66, y: y + 4, width: sw - 86, height: 18)
-            y += 34
-        }
-        editSettings.frame = CGRect(x: 16, y: y + 6, width: editSettings.preferredWidth, height: 30)
-        updateBtn.frame = CGRect(x: 16, y: side.bounds.height - 24 - 30, width: updateBtn.preferredWidth, height: 30)
-    }
-
-    func paintRoot(_ v: NSView) {
+    func paint(_ v: NSView) {
         Theme.surface.setFill(); v.bounds.fill()
-        let W = v.bounds.width, pad: CGFloat = 28
-        let top: CGFloat = 12, hh = HomeWindow.headerH + top
-        // Header (sits under the transparent title bar, right of the window buttons)
-        let lx: CGFloat = 84
-        drawLogo(CGRect(x: lx, y: top + (HomeWindow.headerH - 26) / 2 - 6, width: 26, height: 26), ring: Theme.dark)
-        let bf = Fonts.sans(15, medium: true)
-        let bs = textSize("SnapNote", bf)
-        let by = top + (HomeWindow.headerH - bs.height) / 2 - 6
-        drawText("SnapNote", at: CGPoint(x: lx + 36, y: by), font: bf, color: Theme.ink)
-        let vs = textSize("v" + appVersion, Fonts.mono(11))
-        drawText("v" + appVersion, at: CGPoint(x: lx + 36 + bs.width + 8, y: by + bs.height - vs.height - 1), font: Fonts.mono(11), color: Theme.inkMuted)
-        let ts = textSize(tagline, Fonts.sans(12))
-        drawText(tagline, at: CGPoint(x: W - pad - ts.width, y: top + (HomeWindow.headerH - ts.height) / 2 - 6), font: Fonts.sans(12), color: Theme.inkMuted)
-        Theme.line.setFill(); CGRect(x: 0, y: hh - 1, width: W, height: 1).fill()
-
-        // Hero
-        drawText("Snap part of your screen", at: CGPoint(x: pad, y: hh + 32), font: Fonts.sans(22, medium: true), color: Theme.ink)
-        let sub = HomeWindow.hotkeyText != nil
-            ? "Click Capture or press " + prettyHotkey(HomeWindow.hotkeyText!) + " anywhere. Then mark it up and copy it into any AI chat."
-            : "Click Capture, then mark it up and copy it into any AI chat."
-        drawText(sub, at: CGPoint(x: pad, y: hh + 68), font: Fonts.sans(13), color: Theme.inkMuted)
-        if !CGPreflightScreenCaptureAccess() {
-            drawText("SnapNote needs Screen Recording permission to capture.", at: CGPoint(x: allow.frame.maxX + 12, y: allow.frame.minY + 8),
-                     font: Fonts.sans(12), color: Theme.danger)
-        }
-
-        // Recent snips header
-        let ly = scroll.frame.minY - 32
-        drawText("RECENT SNIPS", at: CGPoint(x: pad, y: ly), font: Fonts.mono(11), color: Theme.inkFaint)
-        if !snips.items.isEmpty {
-            let rs = textSize("RECENT SNIPS", Fonts.mono(11))
-            drawText("\(snips.items.count)", at: CGPoint(x: pad + rs.width + 8, y: ly), font: Fonts.mono(11), color: Theme.inkMuted)
-        }
-        Theme.line.setFill(); CGRect(x: pad, y: scroll.frame.minY - 8, width: side.frame.minX - 2 * pad, height: 1).fill()
+        drawText("Settings", at: CGPoint(x: 24, y: 34), font: Fonts.sans(17, medium: true), color: Theme.ink)
+        let uy = updateBtn.frame.minY - 34
+        Theme.line.setFill(); CGRect(x: 24, y: uy - 18, width: v.bounds.width - 48, height: 1).fill()
+        drawText("UPDATES", at: CGPoint(x: 24, y: uy), font: Fonts.mono(11), color: Theme.inkFaint)
+        drawText("Version " + appVersion, at: CGPoint(x: 24, y: updateBtn.frame.minY - 2), font: Fonts.sans(13, medium: true), color: Theme.ink)
+        drawText(updateLine, at: CGPoint(x: 24, y: updateBtn.frame.minY + 18), font: Fonts.sans(12), color: Updater.available != nil ? Theme.ink : Theme.inkMuted)
     }
 
-    func paintSide(_ v: NSView) {
-        Theme.sunken.setFill(); v.bounds.fill()
-        Theme.line.setFill(); CGRect(x: 0, y: 0, width: 1, height: v.bounds.height).fill()
-        drawText("SETTINGS", at: CGPoint(x: 20, y: 24), font: Fonts.mono(11), color: Theme.inkFaint)
-        let uy = updateBtn.frame.minY - 70
-        Theme.line.setFill(); CGRect(x: 20, y: uy - 16, width: v.bounds.width - 40, height: 1).fill()
-        drawText("UPDATES", at: CGPoint(x: 20, y: uy), font: Fonts.mono(11), color: Theme.inkFaint)
-        drawText("Version " + appVersion, at: CGPoint(x: 20, y: uy + 20), font: Fonts.sans(13, medium: true), color: Theme.ink)
-        drawText(updateLine, at: CGPoint(x: 20, y: uy + 40), font: Fonts.sans(12), color: Updater.available != nil ? Theme.ink : Theme.inkMuted)
+    func windowWillClose(_ notification: Notification) { SettingsWindow.current = nil }
+}
+
+// The home window's line figure (Linework Figure rules): a screen board with four windows on it and a
+// dashed snip outline above. When the pointer comes over the top of the window, the outline glides to the
+// window nearest the pointer and settles onto it; that window lifts a little and its edges darken. When the
+// pointer leaves, everything springs back. On opening, the outline drops in once. Nothing loops by itself.
+final class SnipFigureView: NSView {
+    static let blocks: [[CGFloat]] = [[10, 10, 46, 30], [64, 10, 50, 22], [64, 40, 50, 38], [10, 48, 46, 30]]
+    static let boardW: CGFloat = 124, boardD: CGFloat = 88, boardT: CGFloat = 5, blockT: CGFloat = 3
+    static let c30 = CGFloat(cos(Double.pi / 6))
+    static let rest: [CGFloat] = [30, 22, 64, 44, 40, 0, 0, 0, 0]   // ghost x, y, w, d, z, then each window's lift
+    var x = SnipFigureView.rest, v = [CGFloat](repeating: 0, count: 9), t = SnipFigureView.rest
+    var picked = -1
+    var timer: Timer? = nil
+    var last: TimeInterval = 0
+    override var isFlipped: Bool { return true }
+
+    static func P(_ px: CGFloat, _ py: CGFloat, _ pz: CGFloat) -> CGPoint { return CGPoint(x: (px - py) * c30, y: (px + py) * 0.5 - pz) }
+
+    static let frameRect: CGRect = {
+        var pts: [CGPoint] = []
+        for c in [[0, 0], [boardW, 0], [0, boardD], [boardW, boardD]] { pts.append(P(c[0], c[1], 0)); pts.append(P(c[0], c[1], 64)) }
+        let xs = pts.map { $0.x }, ys = pts.map { $0.y }
+        return CGRect(x: xs.min()! - 4, y: ys.min()! - 4, width: xs.max()! - xs.min()! + 8, height: ys.max()! - ys.min()! + 8)
+    }()
+
+    func map() -> (k: CGFloat, ox: CGFloat, oy: CGFloat) {
+        let f = SnipFigureView.frameRect
+        let k = min(bounds.width / f.width, bounds.height / f.height)
+        return (k, (bounds.width - f.width * k) / 2 - f.minX * k, (bounds.height - f.height * k) / 2 - f.minY * k)
     }
 
-    func windowDidBecomeKey(_ notification: Notification) { reload(); doLayout() }
-    func windowDidResize(_ notification: Notification) { doLayout(); root.needsDisplay = true }
+    func dropIn() {
+        t = SnipFigureView.rest; x = SnipFigureView.rest; picked = -1
+        if Motion.on { x[4] = 110; v = [CGFloat](repeating: 0, count: 9); run() }
+        needsDisplay = true
+    }
+
+    // p: pointer in this view's coordinates, or nil when it's away
+    func aim(_ p: CGPoint?) {
+        guard let p = p else {
+            t = SnipFigureView.rest; picked = -1; run(); return
+        }
+        let m = map()
+        let sx = (p.x - m.ox) / m.k, sy = (p.y - m.oy) / m.k + SnipFigureView.boardT
+        let a = sx / SnipFigureView.c30, b = 2 * sy
+        let fx = (a + b) / 2, fy = (b - a) / 2
+        var best = 0; var bd = CGFloat.greatestFiniteMagnitude
+        for (i, bl) in SnipFigureView.blocks.enumerated() {
+            let d = pow(fx - (bl[0] + bl[2] / 2), 2) + pow(fy - (bl[1] + bl[3] / 2), 2)
+            if d < bd { bd = d; best = i }
+        }
+        if best == picked { return }
+        picked = best
+        let bl = SnipFigureView.blocks[best], lift: CGFloat = 7
+        t = [bl[0] - 4, bl[1] - 4, bl[2] + 8, bl[3] + 8, SnipFigureView.boardT + SnipFigureView.blockT + lift + 3, 0, 0, 0, 0]
+        t[5 + best] = lift
+        run()
+    }
+
+    func run() {
+        if !Motion.on { x = t; v = [CGFloat](repeating: 0, count: 9); needsDisplay = true; return }
+        if timer != nil { return }
+        last = Date.timeIntervalSinceReferenceDate
+        let tm = Timer(timeInterval: 1.0 / 60, repeats: true) { [weak self] _ in self?.step() }
+        RunLoop.main.add(tm, forMode: .common)
+        timer = tm
+    }
+    func stop() { timer?.invalidate(); timer = nil }
+
+    func step() {
+        let now = Date.timeIntervalSinceReferenceDate
+        let dt = CGFloat(min(0.032, max(0.001, now - last)))
+        last = now
+        let kk: CGFloat = 190, c = 2 * sqrt(kk) * 0.72
+        var moving = false
+        for i in 0..<9 {
+            let a = kk * (t[i] - x[i]) - c * v[i]
+            v[i] += a * dt; x[i] += v[i] * dt
+            if abs(t[i] - x[i]) > 0.01 || abs(v[i]) > 0.01 { moving = true } else { x[i] = t[i]; v[i] = 0 }
+        }
+        needsDisplay = true
+        if !moving { stop() }
+    }
+
+    override func draw(_ dirtyRect: NSRect) {
+        let m = map()
+        func S(_ px: CGFloat, _ py: CGFloat, _ pz: CGFloat) -> CGPoint {
+            let q = SnipFigureView.P(px, py, pz); return CGPoint(x: m.ox + q.x * m.k, y: m.oy + q.y * m.k)
+        }
+        let strong = Theme.dark ? rgb("#7a7a84") : rgb("#9f9fa8")
+        let fine = Theme.dark ? rgb("#4a4a52") : rgb("#c4c4cb")
+        let soft = Theme.dark ? rgb("#2c2c32") : rgb("#e2e2e6")
+        let sw: CGFloat = 0.9
+        func poly(_ pts: [CGPoint], _ fill: NSColor, _ edge: NSColor) {
+            let p = NSBezierPath(); p.move(to: pts[0]); for q in pts.dropFirst() { p.line(to: q) }; p.close()
+            fill.setFill(); p.fill(); edge.setStroke(); p.lineWidth = sw; p.lineJoinStyle = .round; p.stroke()
+        }
+        func box(_ bx: CGFloat, _ by: CGFloat, _ bz: CGFloat, _ w: CGFloat, _ d: CGFloat, _ th: CGFloat, _ hot: Bool) {
+            let e = hot ? Theme.inkMuted : strong
+            poly([S(bx, by + d, bz), S(bx + w, by + d, bz), S(bx + w, by + d, bz + th), S(bx, by + d, bz + th)], Theme.surface, e)
+            poly([S(bx + w, by, bz), S(bx + w, by + d, bz), S(bx + w, by + d, bz + th), S(bx + w, by, bz + th)], soft, e)
+            poly([S(bx, by, bz + th), S(bx + w, by, bz + th), S(bx + w, by + d, bz + th), S(bx, by + d, bz + th)], Theme.surface, e)
+        }
+        func line(_ a: CGPoint, _ b: CGPoint, _ c: NSColor, dashed: Bool = false, width: CGFloat = 0.9) {
+            let p = NSBezierPath(); p.move(to: a); p.line(to: b); p.lineWidth = width; p.lineCapStyle = .round
+            if dashed { p.setLineDash([3, 3], count: 2, phase: 0) }
+            c.setStroke(); p.stroke()
+        }
+
+        box(0, 0, 0, SnipFigureView.boardW, SnipFigureView.boardD, SnipFigureView.boardT, false)
+        for i in [0, 1, 3, 2] {
+            let b = SnipFigureView.blocks[i]
+            let z = SnipFigureView.boardT + x[5 + i]
+            box(b[0], b[1], z, b[2], b[3], SnipFigureView.blockT, i == picked && x[5 + i] > 4)
+            let tz = z + SnipFigureView.blockT
+            line(S(b[0], b[1] + 6, tz), S(b[0] + b[2], b[1] + 6, tz), fine)
+            let rows = Int((b[3] - 12) / 7)
+            if rows > 0 {
+                for r in 0..<rows {
+                    let len = (b[2] - 12) * (r % 2 == 0 ? 0.8 : 0.55)
+                    let yy = b[1] + 12 + CGFloat(r) * 7
+                    line(S(b[0] + 6, yy, tz), S(b[0] + 6 + len, yy, tz), fine)
+                }
+            }
+        }
+        // the dashed snip outline, with crop marks on its top corners
+        let gx = x[0], gy = x[1], gw = x[2], gd = x[3], gz = x[4], gt: CGFloat = 6
+        let lo = [S(gx, gy, gz), S(gx + gw, gy, gz), S(gx + gw, gy + gd, gz), S(gx, gy + gd, gz)]
+        let hi = [S(gx, gy, gz + gt), S(gx + gw, gy, gz + gt), S(gx + gw, gy + gd, gz + gt), S(gx, gy + gd, gz + gt)]
+        for i in 0..<4 {
+            line(lo[i], lo[(i + 1) % 4], fine, dashed: true)
+            line(hi[i], hi[(i + 1) % 4], fine, dashed: true)
+            line(lo[i], hi[i], fine, dashed: true)
+        }
+        let mk = picked >= 0 ? Theme.inkMuted : strong
+        let L = min(10, min(gw, gd) / 3), tz = gz + gt
+        for (c, dx, dy) in [((gx, gy), L, L), ((gx + gw, gy), -L, L), ((gx, gy + gd), L, -L), ((gx + gw, gy + gd), -L, -L)] {
+            let p = NSBezierPath()
+            p.move(to: S(c.0, c.1 + dy, tz)); p.line(to: S(c.0, c.1, tz)); p.line(to: S(c.0 + dx, c.1, tz))
+            p.lineWidth = sw * 1.4; p.lineCapStyle = .round; p.lineJoinStyle = .round
+            mk.setStroke(); p.stroke()
+        }
+    }
 }
 
 final class SwitchHandler: NSObject {

@@ -7,7 +7,7 @@ Take a screenshot, highlight the spots you care about, write a comment on each o
 ## Use it
 
 1. Start it: double-click **Run SnapNote.bat** the first time (it builds SnapNote.exe), then **SnapNote.exe**, which carries the SnapNote logo. It sits in the system tray as the logo: a black tile with crop marks and a red note bubble.
-   Opening SnapNote (or left-clicking the tray icon) shows the **SnapNote window**: a **Capture** button, your **recent snips** (click one to open it), the main settings and updates. Opening SnapNote never starts a capture by itself.
+   Opening SnapNote (or left-clicking the tray icon) shows the **SnapNote window**: a **Capture** button, your **recent snips** (click one to open it), and a **Settings** button (switches, the settings file and updates). A small line drawing at the top answers your pointer. Opening SnapNote never starts a capture by itself.
 2. Click **Capture** in the SnapNote window, or press **Win+Shift+C** anywhere (it does exactly the same). The screen freezes.
    - **Drag** to select an area, **click** to grab the window under the cursor, **Enter** for the whole screen, **Esc** to cancel.
 3. In the editor:
@@ -65,7 +65,7 @@ To stop the automatic checks, set `CheckForUpdates=false` in settings.ini. **Che
 
 ## Settings
 
-Tray icon → right-click → **Edit settings** opens `settings.ini`: hotkey, SmartPaste timing, default colour, theme (auto/light/dark), where Save puts files (`SaveFolder`, empty = Pictures\SnapNote) and whether every copy is also kept there for Recent snips (`KeepHistory`, on by default). The main switches are also in the SnapNote window, where changes apply straight away. After editing, quit from the tray menu and start the app again.
+Tray icon → right-click → **Edit settings** opens `settings.ini`: hotkey, SmartPaste timing, default colour, theme (auto/light/dark), where Save puts files (`SaveFolder`, empty = Pictures\SnapNote) and whether every copy is also kept there for Recent snips (`KeepHistory`, on by default). The main switches are also under **Settings** in the SnapNote window, where changes apply straight away. After editing, quit from the tray menu and start the app again.
 
 ## Start with Windows (optional)
 
