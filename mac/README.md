@@ -25,7 +25,9 @@ Leave SnapNote.app inside the SnapNote folder, because its `settings.ini` sits n
 
 ## Use it
 
-1. Press **⌃⇧S** (Control+Shift+S), or click the menu bar icon and choose **Capture**. The screen freezes.
+Opening SnapNote.app (or **Open SnapNote** in the menu bar menu) shows the **SnapNote window**: a **Capture** button, your **recent snips** (click one to open it), the main settings and updates. Opening SnapNote never starts a capture by itself. Started as a login item, it waits quietly in the menu bar.
+
+1. Click **Capture** in the SnapNote window, or press **⌃⇧S** (Control+Shift+S) anywhere (it does exactly the same), or choose **Capture** from the menu bar icon. The screen freezes.
    - **Drag** to select an area, **click** to grab the window under the pointer, **Return** for the whole screen, **Esc** to cancel.
 2. In the editor (it opens on the desktop you're on; SnapNote stays in the menu bar, not the Dock):
    - Drag on the image to draw a **Highlight**. A frosted comment bubble pops up next to it, numbered to match. Type your comment. **Return** finishes it, and **Shift+Return** adds a line.
@@ -74,7 +76,7 @@ To stop the automatic checks, set `CheckForUpdates=false` in settings.ini. **Che
 
 ## Settings
 
-Menu bar icon > **Edit settings** opens `settings.ini`: hotkey, SmartPaste timing, default colour, theme (auto, light or dark), where Save puts files (`SaveFolder`, empty = Pictures/SnapNote), and whether every copy is also saved (`AlsoSaveOnCopy`). After editing, quit SnapNote from the menu bar and open it again.
+Menu bar icon > **Edit settings** opens `settings.ini`: hotkey, SmartPaste timing, default colour, theme (auto, light or dark), where Save puts files (`SaveFolder`, empty = Pictures/SnapNote), and whether every copy is also kept there for Recent snips (`KeepHistory`, on by default). The main switches are also in the SnapNote window, where changes apply straight away. After editing, quit SnapNote from the menu bar and open it again.
 
 The hotkey is **Control+Shift+S** because ⌘⇧3, 4 and 5 belong to the Mac's own screenshot tool, and Control shortcuts rarely clash with apps. If another app has it, SnapNote tries Control+Option+S, Control+Shift+X and Control+Option+A, and tells you which one it got.
 

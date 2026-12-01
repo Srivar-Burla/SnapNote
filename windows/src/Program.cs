@@ -46,12 +46,12 @@ namespace SnapNote
             Mutex mutex = new Mutex(true, "SnapNote.SingleInstance.v1", out created);
             if (!created)
             {
-                // Already running: ask that copy to start a capture.
+                // Already running: open that copy's home window (or start a capture with --capture).
                 IntPtr h = Native.FindWindow(null, HostWindow.Title);
                 if (h != IntPtr.Zero)
                 {
                     Native.AllowSetForegroundWindow(-1);
-                    Native.PostMessage(h, HostWindow.WM_CAPTURE, IntPtr.Zero, IntPtr.Zero);
+                    Native.PostMessage(h, capture ? HostWindow.WM_CAPTURE : HostWindow.WM_SHOWHOME, IntPtr.Zero, IntPtr.Zero);
                 }
                 return;
             }
@@ -75,7 +75,9 @@ namespace SnapNote
     {
         public const string Title = "SnapNote.Host";
         public const int WM_CAPTURE = 0x8001;
+        public const int WM_SHOWHOME = 0x8002;
         public event Action Capture;
+        public event Action ShowHome;
 
         public HostWindow()
         {
@@ -89,6 +91,11 @@ namespace SnapNote
             if (m.Msg == Native.WM_HOTKEY || m.Msg == WM_CAPTURE)
             {
                 if (Capture != null) Capture();
+                return;
+            }
+            if (m.Msg == WM_SHOWHOME)
+            {
+                if (ShowHome != null) ShowHome();
                 return;
             }
             base.WndProc(ref m);
@@ -107,6 +114,7 @@ namespace SnapNote
         {
             host = new HostWindow();
             host.Capture += StartCapture;
+            host.ShowHome += Home.Open;
             SmartPaste.Init();
 
             // Try the configured hotkey first, then a few fallbacks, so the app always has a working shortcut.
@@ -127,6 +135,9 @@ namespace SnapNote
             menu.Renderer = new LwMenuRenderer();
             menu.Font = Ui.Sans(13);
             menu.ShowImageMargin = false;
+            ToolStripMenuItem home = new ToolStripMenuItem("Open SnapNote", null, delegate { Home.Open(); });
+            home.Font = Ui.Medium(13);
+            menu.Items.Add(home);
             ToolStripMenuItem cap = new ToolStripMenuItem("Capture", null, delegate { StartCapture(); });
             if (hotkeyText != null) cap.ShortcutKeyDisplayString = hotkeyText;
             menu.Items.Add(cap);
@@ -148,7 +159,7 @@ namespace SnapNote
             tray.Icon = Icons.Tray();
             tray.Text = "SnapNote" + (hotkeyText != null ? " (" + hotkeyText + ")" : "");
             tray.ContextMenuStrip = menu;
-            tray.MouseClick += delegate (object s, MouseEventArgs e) { if (e.Button == MouseButtons.Left) StartCapture(); };
+            tray.MouseClick += delegate (object s, MouseEventArgs e) { if (e.Button == MouseButtons.Left) Home.Open(); };
             tray.Visible = true;
 
             // Waiting bubble: while SnapNote waits for your Ctrl+V the bubble on the tray icon breathes,
@@ -171,6 +182,8 @@ namespace SnapNote
                 updateItem.Font = Updater.Available != null ? Ui.Medium(13) : Ui.Sans(13);
             };
             Updater.Init();
+            Home.HotkeyText = hotkeyText;
+            Home.CaptureRequested = StartCapture;
 
             if (hotkeyText == null)
                 Toast.Show("No hotkey available",
@@ -178,8 +191,10 @@ namespace SnapNote
             else if (fellBack)
                 Toast.Show("Using " + hotkeyText + " to capture",
                     Program.Cfg.Hotkey + " is taken by another app, so SnapNote is using " + hotkeyText + " instead. Change it in settings.ini.", 9000, false);
-            else if (!quiet && !captureNow)
-                Toast.Show("SnapNote is running", "Press " + hotkeyText + " to capture. Snap it, mark it, share it with AI or save it.", 5000, false);
+
+            // Opening SnapNote shows its home window. Only --capture (or the hotkey) starts a capture;
+            // --quiet (used when SnapNote starts with Windows) just puts it in the tray.
+            if (!quiet && !captureNow) Home.Open();
 
             if (captureNow)
             {
@@ -226,10 +241,34 @@ namespace SnapNote
             try { Process.Start(new ProcessStartInfo(p) { UseShellExecute = true }); } catch { }
         }
 
+        // The hotkey, the tray menu and the home window's Capture button all come here.
+        bool homeWasOpen;
         void StartCapture()
         {
             if (editor != null && !editor.IsDisposed) { editor.BringUp(); return; }
             if (overlay != null) return;
+            if (Home.IsOpen)
+            {
+                // Hide the home window first so it isn't in the screenshot.
+                homeWasOpen = true;
+                Home.HideForCapture();
+                System.Windows.Forms.Timer t = new System.Windows.Forms.Timer();
+                t.Interval = 220;
+                t.Tick += delegate { t.Stop(); t.Dispose(); Capture(); };
+                t.Start();
+                return;
+            }
+            Capture();
+        }
+
+        void BackHome()
+        {
+            if (homeWasOpen) { homeWasOpen = false; Home.Open(); }
+            else Home.RefreshIfOpen();
+        }
+
+        void Capture()
+        {
             SmartPaste.Disarm();
 
             Rectangle vs = SystemInformation.VirtualScreen;
@@ -250,10 +289,18 @@ namespace SnapNote
                     shot.Dispose();
                     Rectangle screenRect = new Rectangle(sel.X + vs.X, sel.Y + vs.Y, sel.Width, sel.Height);
                     editor = new Editor(crop, screenRect);
-                    editor.FormClosed += delegate { editor = null; };
+                    editor.FormClosed += delegate
+                    {
+                        editor = null;
+                        // Let the paper plane / tray animation finish before the home window comes back.
+                        System.Windows.Forms.Timer t = new System.Windows.Forms.Timer();
+                        t.Interval = homeWasOpen ? 1200 : 50;
+                        t.Tick += delegate { t.Stop(); t.Dispose(); BackHome(); };
+                        t.Start();
+                    };
                     editor.Show();
                 }
-                else shot.Dispose();
+                else { shot.Dispose(); BackHome(); }
             };
             overlay.Show();
         }
@@ -392,6 +439,7 @@ namespace SnapNote
         public bool AlsoSaveOnCopy = false;
         public bool Animations = true;
         public bool CheckForUpdates = true;
+        public bool KeepHistory = true;
 
         const string Default =
 @"# SnapNote settings. After editing: tray icon > Quit, then start the app again.
@@ -422,8 +470,8 @@ Theme=auto
 # Where the Save button puts your notes (a PNG plus a .txt). Empty = Pictures\SnapNote.
 SaveFolder=
 
-# true = also save a copy there every time you copy for chat.
-AlsoSaveOnCopy=false
+# true = every snip you copy is also kept there, so it shows under Recent snips in the SnapNote window.
+KeepHistory=true
 
 # Little line-drawing animations (paper plane, tray, drawn-in marks, waiting bubble). false = off.
 # They are also off when Windows animation effects are turned off.
@@ -464,6 +512,7 @@ CheckForUpdates=true
                             case "alsosaveoncopy": s.AlsoSaveOnCopy = Bool(v, false); break;
                             case "animations": s.Animations = Bool(v, true); break;
                             case "checkforupdates": s.CheckForUpdates = Bool(v, true); break;
+                            case "keephistory": s.KeepHistory = Bool(v, true); break;
                         }
                     }
                     catch { }

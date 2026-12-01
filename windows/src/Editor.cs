@@ -400,10 +400,10 @@ namespace SnapNote
             snap.Dispose();
         }
 
-        // Copies also get saved when AlsoSaveOnCopy=true.
+        // Copies also get saved when KeepHistory=true (the default) or AlsoSaveOnCopy=true.
         void Save(Bitmap final, string noteText)
         {
-            if (!Program.Cfg.AlsoSaveOnCopy) return;
+            if (!Program.Cfg.AlsoSaveOnCopy && !Program.Cfg.KeepHistory) return;
             string dummy;
             WriteFiles(final, noteText, out dummy);
         }

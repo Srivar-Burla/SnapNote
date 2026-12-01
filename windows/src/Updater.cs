@@ -28,7 +28,8 @@ namespace SnapNote
 
         public static Release Available;     // newer than this copy, or null
         public static event Action Changed;   // Available changed (UI thread)
-        public static Action QuitApp;         // set by the tray app: quits SnapNote cleanly
+        public static Action QuitApp;
+        public static DateTime LastChecked = DateTime.MinValue;         // set by the tray app: quits SnapNote cleanly
 
         static Control ui;                    // marshals results back to the UI thread
         static System.Windows.Forms.Timer daily;
@@ -65,16 +66,18 @@ namespace SnapNote
                     checking = false;
                     if (err != null)
                     {
+                        if (Changed != null) Changed();
                         if (manual) Toast.Show("Could not check for updates", "GitHub didn't answer. Check your internet connection and try again.", 6000, true);
                         return;
                     }
+                    LastChecked = DateTime.Now;
                     bool newer = r != null && Compare(r.Version, Program.Version) > 0;
                     bool wasNew = Available == null || (newer && Available.Version != r.Version);
                     Available = newer ? r : null;
                     if (Changed != null) Changed();
                     if (newer && manual) UpdateDialog.Open(r);
                     else if (newer && wasNew)
-                        Toast.Show("SnapNote " + r.Version + " is available", "Right-click the SnapNote tray icon and choose Update to install it.", 9000, false);
+                        Toast.Show("SnapNote " + r.Version + " is available", "Open SnapNote from the tray icon and click Update to install it.", 9000, false);
                     else if (manual)
                         Toast.Show("SnapNote is up to date", "You have the newest version, " + Program.Version + ".", 4500, false);
                 });
@@ -318,7 +321,7 @@ namespace SnapNote
             notes = new TextBox();
             notes.Multiline = true;
             notes.ReadOnly = true;
-            notes.ScrollBars = ScrollBars.Vertical;
+            notes.ScrollBars = ScrollBars.None;
             notes.BorderStyle = BorderStyle.None;
             notes.BackColor = Theme.Sunken;
             notes.ForeColor = Theme.Ink;
@@ -327,6 +330,7 @@ namespace SnapNote
             string body = string.IsNullOrEmpty(r.Notes) ? "No notes for this release." : r.Notes.Trim();
             notes.Text = body.Replace("\r\n", "\n").Replace("\n", "\r\n");
             notes.Bounds = new Rectangle(Ui.S(36), Ui.S(108), w - Ui.S(72), Ui.S(150));
+            if (notes.Lines.Length > 7 || notes.Text.Length > 420) notes.ScrollBars = ScrollBars.Vertical;
             Controls.Add(notes);
 
             update = Button("Update now", LwButton.Kinds.Primary);
@@ -402,7 +406,7 @@ namespace SnapNote
         {
             base.OnShown(e);
             Activate();
-            Native.SetForegroundWindow(Handle);
+            try { Native.SetForegroundWindow(Handle); } catch { }
         }
 
         protected override void OnFormClosing(FormClosingEventArgs e)
