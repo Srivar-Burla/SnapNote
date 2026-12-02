@@ -28,7 +28,7 @@ Leave SnapNote.app inside the SnapNote folder, because its `settings.ini` sits n
 Opening SnapNote.app (or **Open SnapNote** in the menu bar menu) shows the **SnapNote window**: a **Capture** button, your **recent snips** (click one to preview it), and a **Settings** button (switches, the settings file and updates). A small line drawing at the top answers your pointer. Opening SnapNote never starts a capture by itself. Started as a login item, it waits quietly in the menu bar.
 
 1. Click **Capture** in the SnapNote window, or press **⌃⇧S** (Control+Shift+S) anywhere (it does exactly the same), or choose **Capture** from the menu bar icon. The screen freezes.
-   - **Drag** to select an area, **click** to grab the window under the pointer, **Return** for the whole screen, **Esc** to cancel.
+   - **Drag** to select an area (nothing is selected until you do), **Return** for the whole screen, **Esc** to cancel.
 2. In the editor (it opens on the desktop you're on; SnapNote stays in the menu bar, not the Dock):
    - Drag on the image to draw a **Highlight**. A frosted comment bubble pops up next to it, numbered to match. Type your comment. **Return** finishes it, and **Shift+Return** adds a line.
    - **Arrow** draws an arrow, and it gets its own numbered bubble at its tail. Click an arrow to show its three round nodes. Pull the **middle** node to curve the whole arrow one way, or node **1 or 3** to give it a double bend. Pulled nodes turn solid, and clicking one without dragging lets it go back.

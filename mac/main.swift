@@ -9,7 +9,7 @@ import ImageIO
 import ApplicationServices
 import ScreenCaptureKit
 
-let appVersion = "0.5"
+let appVersion = "0.6"
 let tagline = "Snap it, mark it, share it with AI or save it."
 
 // MARK: - Colours and fonts (Linework tokens)
@@ -2140,7 +2140,7 @@ final class OverlayView: NSView {
     var mouseIsDown = false, dragging = false
     var sel = CGRect.zero, hover = CGRect.zero
     var done: ((CGRect) -> Void)? = nil   // in view points; empty = cancelled
-    static let hint = "Drag to select   \u{00B7}   Click a window   \u{00B7}   Return for full screen   \u{00B7}   Esc to cancel"
+    static let hint = "Drag to select   \u{00B7}   Return for full screen   \u{00B7}   Esc to cancel"
 
     init(frame: CGRect, shot: CGImage, wins: [CGRect]) {
         self.shot = shot
@@ -2180,17 +2180,17 @@ final class OverlayView: NSView {
         needsDisplay = true
     }
 
+    // Nothing is pre-selected: the screen stays as it is under a crosshair until you drag.
     override func mouseMoved(with e: NSEvent) {
-        hover = pick(convert(e.locationInWindow, from: nil))
         NSCursor.crosshair.set()
-        needsDisplay = true
     }
 
     override func mouseUp(with e: NSEvent) {
         guard mouseIsDown else { return }
         mouseIsDown = false
-        let r = dragging ? sel : pick(convert(e.locationInWindow, from: nil))
-        done?(r)
+        // Only a drag makes a selection; a plain click does nothing.
+        guard dragging else { return }
+        done?(sel)
     }
 
     override func rightMouseDown(with event: NSEvent) {
@@ -2390,9 +2390,18 @@ enum Updater {
                 r.zipURL = j["zipball_url"] as? String ?? ""
                 if !r.version.isEmpty && !r.zipURL.isEmpty { rel = r }
             }
-            if rel == nil { log("check failed: " + (err?.localizedDescription ?? "HTTP \((resp as? HTTPURLResponse)?.statusCode ?? 0)")) }
+            // 404: the repository has no published release yet, so there is nothing newer.
+            let none = rel == nil && (resp as? HTTPURLResponse)?.statusCode == 404
+            if rel == nil && !none { log("check failed: " + (err?.localizedDescription ?? "HTTP \((resp as? HTTPURLResponse)?.statusCode ?? 0)")) }
             DispatchQueue.main.async {
                 checking = false
+                if none {
+                    lastChecked = Date()
+                    available = nil
+                    onChange?()
+                    if manual { Toast.show("SnapNote is up to date", "You have the newest version, \(appVersion).", ms: 4500) }
+                    return
+                }
                 guard let r = rel else {
                     onChange?()
                     if manual { Toast.show("Could not check for updates", "GitHub didn't answer. Check your internet connection and try again.", ms: 6000, error: true) }
@@ -4047,8 +4056,6 @@ final class AppController: NSObject, NSApplicationDelegate {
         w.acceptsMouseMovedEvents = true
         w.collectionBehavior = [.canJoinAllSpaces, .fullScreenAuxiliary]
         let v = OverlayView(frame: CGRect(origin: .zero, size: screen.frame.size), shot: shot, wins: wins)
-        let mouse = NSEvent.mouseLocation
-        v.hover = v.pick(CGPoint(x: mouse.x - screen.frame.minX, y: screen.frame.maxY - mouse.y))
         v.done = { [weak self, weak w] r in
             w?.orderOut(nil)
             self?.overlay = nil
