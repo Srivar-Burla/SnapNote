@@ -9,7 +9,7 @@ import ImageIO
 import ApplicationServices
 import ScreenCaptureKit
 
-let appVersion = "0.6"
+let appVersion = "0.7"
 let tagline = "Snap it, mark it, share it with AI or save it."
 
 // MARK: - Colours and fonts (Linework tokens)
@@ -2257,6 +2257,42 @@ final class OverlayView: NSView {
 
 // MARK: - Log (snapnote.log next to SnapNote.app), for diagnosing problems on a Mac
 
+// Screen Recording permission. macOS ties the grant to this exact build (SnapNote is ad-hoc signed and
+// rebuilt on this Mac), and CGPreflightScreenCaptureAccess only turns true after SnapNote restarts.
+// So: ask macOS at most once per run, then send people to System Settings and offer a restart.
+enum ScreenAccess {
+    static var asked = false
+    static var granted: Bool { return CGPreflightScreenCaptureAccess() }
+    static let settingsURL = "x-apple.systempreferences:com.apple.preference.security?Privacy_ScreenCapture"
+
+    // First call in a run shows macOS's own prompt; later calls open System Settings instead.
+    static func request() {
+        if !asked {
+            asked = true
+            Log.write("asking for screen recording")
+            CGRequestScreenCaptureAccess()
+        } else {
+            openSettings()
+        }
+    }
+    static func openSettings() {
+        if let u = URL(string: settingsURL) { NSWorkspace.shared.open(u) }
+    }
+    // Start a fresh copy of SnapNote once this one has quit, so a new grant takes effect.
+    static func restart() {
+        Log.write("restarting to pick up screen recording")
+        let p = Process()
+        p.executableURL = URL(fileURLWithPath: "/bin/bash")
+        p.arguments = ["-c", "nohup /bin/bash -c 'while kill -0 \"$1\" 2>/dev/null; do sleep 0.2; done; /usr/bin/open \"$0\"' \"$0\" \"$1\" >/dev/null 2>&1 &",
+                       Bundle.main.bundleURL.path, "\(ProcessInfo.processInfo.processIdentifier)"]
+        p.standardOutput = FileHandle.nullDevice
+        p.standardError = FileHandle.nullDevice
+        do { try p.run() } catch { return }
+        SmartPaste.disarm()
+        NSApp.terminate(nil)
+    }
+}
+
 enum Log {
     static var url: URL? = nil
     static func write(_ line: String) {
@@ -2562,7 +2598,7 @@ final class UpdateWindowView: NSView {
         Theme.sunken.setFill()
         NSBezierPath(roundedRect: notesRect, xRadius: 8, yRadius: 8).fill()
         let line = status.isEmpty
-            ? "macOS will ask you to allow Screen Recording again after the update, because SnapNote is rebuilt on this Mac. Your settings and saved notes stay as they are."
+            ? "After the update, allow Screen Recording once more and restart SnapNote (macOS treats each rebuild as a new app). Your settings and saved notes stay as they are."
             : status
         let attrs: [NSAttributedString.Key: Any] = [.font: Fonts.sans(12), .foregroundColor: isError ? Theme.danger : Theme.inkMuted]
         (line as NSString).draw(with: CGRect(x: 24, y: notesRect.maxY + 14, width: bounds.width - 48, height: 48),
@@ -3192,7 +3228,7 @@ final class HomeWindow: NSObject, NSWindowDelegate {
     let scroll = NSScrollView()
     let snips = SnipsView()
     let figure = SnipFigureView()
-    let capture: LWButton, openFolder: LWButton, settingsBtn: LWButton, updateChip: LWButton, allow: LWButton
+    let capture: LWButton, openFolder: LWButton, settingsBtn: LWButton, updateChip: LWButton, allow: LWButton, restart: LWButton
     static let headerH: CGFloat = 64, heroH: CGFloat = 230, top: CGFloat = 12
 
     static var isOpen: Bool { return current?.window.isVisible ?? false }
@@ -3223,6 +3259,7 @@ final class HomeWindow: NSObject, NSWindowDelegate {
         settingsBtn = LWButton("Settings", kind: .secondary)
         updateChip = LWButton("Update", kind: .primary)
         allow = LWButton("Allow Screen Recording", kind: .secondary)
+        restart = LWButton("Restart SnapNote", kind: .ghost)
         super.init()
         window.isRestorable = false
         window.title = "SnapNote"
@@ -3284,11 +3321,11 @@ final class HomeWindow: NSObject, NSWindowDelegate {
             NSWorkspace.shared.open(s.saveDir)
         }
         allow.action = { [weak self] in
-            CGRequestScreenCaptureAccess()
-            if let u = URL(string: "x-apple.systempreferences:com.apple.preference.security?Privacy_ScreenCapture") { NSWorkspace.shared.open(u) }
+            if ScreenAccess.asked { ScreenAccess.openSettings() } else { ScreenAccess.request() }
             self?.doLayout(); self?.root.needsDisplay = true
         }
-        for b in [capture, openFolder, settingsBtn, updateChip, allow] { root.addSubview(b) }
+        restart.action = { ScreenAccess.restart() }
+        for b in [capture, openFolder, settingsBtn, updateChip, allow, restart] { root.addSubview(b) }
         root.addSubview(figure)
 
         scroll.drawsBackground = false
@@ -3354,9 +3391,12 @@ final class HomeWindow: NSObject, NSWindowDelegate {
         figure.frame = CGRect(x: cx + cw - fw, y: hh + 8, width: fw, height: HomeWindow.heroH - 16)
         figure.isHidden = fw < 180
         capture.frame = CGRect(x: cx, y: hh + 118, width: capture.preferredWidth + 8, height: 40)
-        let granted = CGPreflightScreenCaptureAccess()
+        let granted = ScreenAccess.granted
         allow.isHidden = granted
+        restart.isHidden = granted
+        allow.title = ScreenAccess.asked ? "Open Settings" : "Allow Screen Recording"; allow.needsDisplay = true
         allow.frame = CGRect(x: cx, y: capture.frame.maxY + 14, width: allow.preferredWidth, height: 30)
+        restart.frame = CGRect(x: allow.frame.maxX + 8, y: allow.frame.minY, width: restart.preferredWidth, height: 30)
 
         // Recent snips: the folder button sits in the section's own header row, next to its title
         let listTop = hh + HomeWindow.heroH + 44
@@ -3389,7 +3429,9 @@ final class HomeWindow: NSObject, NSWindowDelegate {
             drawText("or press it anywhere", at: CGPoint(x: capture.frame.maxX + 14, y: capture.frame.minY + 12), font: Fonts.sans(12), color: Theme.inkFaint)
         }
         if !allow.isHidden {
-            drawText("SnapNote needs this to capture.", at: CGPoint(x: allow.frame.maxX + 12, y: allow.frame.minY + 8), font: Fonts.sans(12), color: Theme.danger)
+            // Sits under the buttons, in the gap above the snips list, so it never runs into the figure.
+            drawText("Turn it on in System Settings, then restart. Already on? Remove SnapNote there and add it again.",
+                     at: CGPoint(x: allow.frame.minX, y: allow.frame.maxY + 8), font: Fonts.sans(12), color: Theme.danger)
         }
 
         // Recent snips header
@@ -4009,10 +4051,13 @@ final class AppController: NSObject, NSApplicationDelegate {
             return
         }
         if overlay != nil || capturing { return }
-        if !CGPreflightScreenCaptureAccess() {
-            CGRequestScreenCaptureAccess()
-            Toast.show("Allow screen recording",
-                       "Turn on SnapNote under System Settings > Privacy & Security > Screen & System Audio Recording, then quit SnapNote and open it again.",
+        if !ScreenAccess.granted {
+            // Ask macOS once per run; after that, show Home, which has Open Settings and Restart SnapNote.
+            let first = !ScreenAccess.asked
+            ScreenAccess.request()
+            if !first { homeWasOpen = true }
+            Toast.show("Screen recording is off",
+                       "Turn on SnapNote under System Settings > Privacy & Security > Screen & System Audio Recording, then click Restart SnapNote.",
                        ms: 12000, error: true)
             backHome()
             return
