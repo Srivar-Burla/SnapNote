@@ -9,7 +9,7 @@ import ImageIO
 import ApplicationServices
 import ScreenCaptureKit
 
-let appVersion = "0.6"
+let appVersion = "0.7"
 let tagline = "Snap it, mark it, share it with AI or save it."
 
 // MARK: - Colours and fonts (Linework tokens)
@@ -2257,6 +2257,42 @@ final class OverlayView: NSView {
 
 // MARK: - Log (snapnote.log next to SnapNote.app), for diagnosing problems on a Mac
 
+// Screen Recording permission. macOS ties the grant to this exact build (SnapNote is ad-hoc signed and
+// rebuilt on this Mac), and CGPreflightScreenCaptureAccess only turns true after SnapNote restarts.
+// So: ask macOS at most once per run, then send people to System Settings and offer a restart.
+enum ScreenAccess {
+    static var asked = false
+    static var granted: Bool { return CGPreflightScreenCaptureAccess() }
+    static let settingsURL = "x-apple.systempreferences:com.apple.preference.security?Privacy_ScreenCapture"
+
+    // First call in a run shows macOS's own prompt; later calls open System Settings instead.
+    static func request() {
+        if !asked {
+            asked = true
+            Log.write("asking for screen recording")
+            CGRequestScreenCaptureAccess()
+        } else {
+            openSettings()
+        }
+    }
+    static func openSettings() {
+        if let u = URL(string: settingsURL) { NSWorkspace.shared.open(u) }
+    }
+    // Start a fresh copy of SnapNote once this one has quit, so a new grant takes effect.
+    static func restart() {
+        Log.write("restarting to pick up screen recording")
+        let p = Process()
+        p.executableURL = URL(fileURLWithPath: "/bin/bash")
+        p.arguments = ["-c", "nohup /bin/bash -c 'while kill -0 \"$1\" 2>/dev/null; do sleep 0.2; done; /usr/bin/open \"$0\"' \"$0\" \"$1\" >/dev/null 2>&1 &",
+                       Bundle.main.bundleURL.path, "\(ProcessInfo.processInfo.processIdentifier)"]
+        p.standardOutput = FileHandle.nullDevice
+        p.standardError = FileHandle.nullDevice
+        do { try p.run() } catch { return }
+        SmartPaste.disarm()
+        NSApp.terminate(nil)
+    }
+}
+
 enum Log {
     static var url: URL? = nil
     static func write(_ line: String) {
@@ -2562,7 +2598,7 @@ final class UpdateWindowView: NSView {
         Theme.sunken.setFill()
         NSBezierPath(roundedRect: notesRect, xRadius: 8, yRadius: 8).fill()
         let line = status.isEmpty
-            ? "macOS will ask you to allow Screen Recording again after the update, because SnapNote is rebuilt on this Mac. Your settings and saved notes stay as they are."
+            ? "After the update, allow Screen Recording once more and restart SnapNote (macOS treats each rebuild as a new app). Your settings and saved notes stay as they are."
             : status
         let attrs: [NSAttributedString.Key: Any] = [.font: Fonts.sans(12), .foregroundColor: isError ? Theme.danger : Theme.inkMuted]
         (line as NSString).draw(with: CGRect(x: 24, y: notesRect.maxY + 14, width: bounds.width - 48, height: 48),
@@ -3068,6 +3104,7 @@ final class SnipsView: NSView {
     var thumbs: [URL: NSImage] = [:]
     var hover = -1
     var cols = 1, tileW: CGFloat = 200, tileH: CGFloat = 170
+    var fitH: CGFloat = 0   // height the grid can use without scrolling; Home sets it
     var onOpen: ((URL) -> Void)? = nil
     override var isFlipped: Bool { return true }
 
@@ -3092,14 +3129,32 @@ final class SnipsView: NSView {
         relayout()
     }
 
-    func relayout() {
+    // Tiles grow to use the space: pick the fewest columns (largest tiles, up to 560 wide) that still
+    // show every snip without scrolling. With more snips than fit, use ~240-wide tiles and scroll.
+    func metrics(_ width: CGFloat) -> (cols: Int, w: CGFloat, h: CGFloat, total: CGFloat) {
         let gap: CGFloat = 16
-        let avail = max(160, bounds.width - 8)
-        cols = max(1, Int((avail + gap) / (180 + gap)))
-        tileW = floor((avail - gap * CGFloat(cols - 1)) / CGFloat(cols))
-        tileH = floor(tileW * 0.62) + 50
-        let rows = (items.count + cols - 1) / cols
-        var h: CGFloat = items.isEmpty ? 140 : CGFloat(rows) * (tileH + gap) + 8
+        let avail = max(160, width - 8)
+        let n = items.count
+        func m(_ c: Int) -> (cols: Int, w: CGFloat, h: CGFloat, total: CGFloat) {
+            let w = floor((avail - gap * CGFloat(c - 1)) / CGFloat(c)), h = floor(w * 0.62) + 50
+            let rows = (n + c - 1) / c
+            return (c, w, h, n == 0 ? 140 : CGFloat(rows) * (h + gap) + 8)
+        }
+        let maxCols = max(1, Int((avail + gap) / (220 + gap)))
+        if n > 0 && fitH > 0 {
+            for c in 1...maxCols {
+                let r = m(c)
+                if r.w > 560 { continue }
+                if r.total <= fitH { return r }
+            }
+        }
+        return m(min(maxCols, max(1, Int((avail + gap) / (240 + gap)))))
+    }
+
+    func relayout() {
+        let r = metrics(bounds.width)
+        cols = r.cols; tileW = r.w; tileH = r.h
+        var h = r.total
         if let sv = enclosingScrollView { h = max(h, sv.contentSize.height) }
         setFrameSize(NSSize(width: bounds.width, height: h))
         needsDisplay = true
@@ -3133,7 +3188,7 @@ final class SnipsView: NSView {
     }
 
     func thumb(_ u: URL, _ size: CGSize) -> NSImage? {
-        if let t = thumbs[u] { return t }
+        if let t = thumbs[u], max(t.size.width, t.size.height) >= max(size.width, size.height) * 1.8 { return t }
         guard let src = CGImageSourceCreateWithURL(u as CFURL, nil) else { return nil }
         let opts: [CFString: Any] = [kCGImageSourceCreateThumbnailFromImageAlways: true,
                                      kCGImageSourceThumbnailMaxPixelSize: Int(max(size.width, size.height) * 2),
@@ -3192,7 +3247,7 @@ final class HomeWindow: NSObject, NSWindowDelegate {
     let scroll = NSScrollView()
     let snips = SnipsView()
     let figure = SnipFigureView()
-    let capture: LWButton, openFolder: LWButton, settingsBtn: LWButton, updateChip: LWButton, allow: LWButton
+    let capture: LWButton, openFolder: LWButton, settingsBtn: LWButton, updateChip: LWButton, allow: LWButton, restart: LWButton
     static let headerH: CGFloat = 64, heroH: CGFloat = 230, top: CGFloat = 12
 
     static var isOpen: Bool { return current?.window.isVisible ?? false }
@@ -3223,6 +3278,7 @@ final class HomeWindow: NSObject, NSWindowDelegate {
         settingsBtn = LWButton("Settings", kind: .secondary)
         updateChip = LWButton("Update", kind: .primary)
         allow = LWButton("Allow Screen Recording", kind: .secondary)
+        restart = LWButton("Restart SnapNote", kind: .ghost)
         super.init()
         window.isRestorable = false
         window.title = "SnapNote"
@@ -3284,11 +3340,11 @@ final class HomeWindow: NSObject, NSWindowDelegate {
             NSWorkspace.shared.open(s.saveDir)
         }
         allow.action = { [weak self] in
-            CGRequestScreenCaptureAccess()
-            if let u = URL(string: "x-apple.systempreferences:com.apple.preference.security?Privacy_ScreenCapture") { NSWorkspace.shared.open(u) }
+            if ScreenAccess.asked { ScreenAccess.openSettings() } else { ScreenAccess.request() }
             self?.doLayout(); self?.root.needsDisplay = true
         }
-        for b in [capture, openFolder, settingsBtn, updateChip, allow] { root.addSubview(b) }
+        restart.action = { ScreenAccess.restart() }
+        for b in [capture, openFolder, settingsBtn, updateChip, allow, restart] { root.addSubview(b) }
         root.addSubview(figure)
 
         scroll.drawsBackground = false
@@ -3308,7 +3364,7 @@ final class HomeWindow: NSObject, NSWindowDelegate {
     @objc(mouseExited:) func mouseExited(with event: NSEvent) { figure.aim(nil) }
     func track(_ event: NSEvent) {
         let p = root.convert(event.locationInWindow, from: nil)
-        let hh = HomeWindow.headerH + HomeWindow.top
+        let hh = HomeWindow.headerH + HomeWindow.top + yOff
         if p.y > hh && p.y < hh + HomeWindow.heroH { figure.aim(figure.convert(event.locationInWindow, from: nil)) }
         else { figure.aim(nil) }
     }
@@ -3341,11 +3397,19 @@ final class HomeWindow: NSObject, NSWindowDelegate {
     static let maxW: CGFloat = 1080
     var colX: CGFloat { return max(32, (root.bounds.width - HomeWindow.maxW) / 2) }
     var colW: CGFloat { return root.bounds.width - 2 * colX }
+    // When everything fits with room to spare, the hero and snips sit in the middle of the window
+    // instead of leaving a big empty band at the bottom.
+    var yOff: CGFloat = 0
 
     func doLayout() {
         let H = root.bounds.height, cx = colX, cw = colW
-        let hh = HomeWindow.headerH + HomeWindow.top
+        let hh0 = HomeWindow.headerH + HomeWindow.top
         let by = HomeWindow.top + (HomeWindow.headerH - 30) / 2 - 6
+        let below = HomeWindow.heroH + 44
+        snips.fitH = max(0, H - hh0 - below - 24)
+        let grid = snips.metrics(cw + 8 - max(0, scroll.frame.width - scroll.contentSize.width)).total
+        yOff = max(0, floor((H - hh0 - below - grid - 24) / 2))
+        let hh = hh0 + yOff
         settingsBtn.frame = CGRect(x: cx + cw - settingsBtn.preferredWidth, y: by, width: settingsBtn.preferredWidth, height: 30)
         updateChip.frame = CGRect(x: settingsBtn.frame.minX - 8 - updateChip.preferredWidth, y: by, width: updateChip.preferredWidth, height: 30)
 
@@ -3354,9 +3418,12 @@ final class HomeWindow: NSObject, NSWindowDelegate {
         figure.frame = CGRect(x: cx + cw - fw, y: hh + 8, width: fw, height: HomeWindow.heroH - 16)
         figure.isHidden = fw < 180
         capture.frame = CGRect(x: cx, y: hh + 118, width: capture.preferredWidth + 8, height: 40)
-        let granted = CGPreflightScreenCaptureAccess()
+        let granted = ScreenAccess.granted
         allow.isHidden = granted
+        restart.isHidden = granted
+        allow.title = ScreenAccess.asked ? "Open Settings" : "Allow Screen Recording"; allow.needsDisplay = true
         allow.frame = CGRect(x: cx, y: capture.frame.maxY + 14, width: allow.preferredWidth, height: 30)
+        restart.frame = CGRect(x: allow.frame.maxX + 8, y: allow.frame.minY, width: restart.preferredWidth, height: 30)
 
         // Recent snips: the folder button sits in the section's own header row, next to its title
         let listTop = hh + HomeWindow.heroH + 44
@@ -3370,7 +3437,7 @@ final class HomeWindow: NSObject, NSWindowDelegate {
     func paintRoot(_ v: NSView) {
         Theme.surface.setFill(); v.bounds.fill()
         let W = v.bounds.width, pad = colX
-        let top = HomeWindow.top, hh = HomeWindow.headerH + top
+        let top = HomeWindow.top, hh0 = HomeWindow.headerH + top, hh = hh0 + yOff
         // Header (under the transparent title bar, right of the window buttons)
         let lx: CGFloat = max(84, colX)
         drawLogo(CGRect(x: lx, y: top + (HomeWindow.headerH - 26) / 2 - 6, width: 26, height: 26), ring: Theme.dark)
@@ -3380,7 +3447,7 @@ final class HomeWindow: NSObject, NSWindowDelegate {
         drawText("SnapNote", at: CGPoint(x: lx + 36, y: by), font: bf, color: Theme.ink)
         let vs = textSize("v" + appVersion, Fonts.mono(11))
         drawText("v" + appVersion, at: CGPoint(x: lx + 36 + bs.width + 8, y: by + bs.height - vs.height - 1), font: Fonts.mono(11), color: Theme.inkMuted)
-        Theme.line.setFill(); CGRect(x: 0, y: hh - 1, width: W, height: 1).fill()
+        Theme.line.setFill(); CGRect(x: 0, y: hh0 - 1, width: W, height: 1).fill()
 
         // Hero
         drawText("Snap it, mark it,", at: CGPoint(x: pad, y: hh + 34), font: Fonts.sans(24, medium: true), color: Theme.ink)
@@ -3389,7 +3456,9 @@ final class HomeWindow: NSObject, NSWindowDelegate {
             drawText("or press it anywhere", at: CGPoint(x: capture.frame.maxX + 14, y: capture.frame.minY + 12), font: Fonts.sans(12), color: Theme.inkFaint)
         }
         if !allow.isHidden {
-            drawText("SnapNote needs this to capture.", at: CGPoint(x: allow.frame.maxX + 12, y: allow.frame.minY + 8), font: Fonts.sans(12), color: Theme.danger)
+            // Sits under the buttons, in the gap above the snips list, so it never runs into the figure.
+            drawText("Turn it on in System Settings, then restart. Already on? Remove SnapNote there and add it again.",
+                     at: CGPoint(x: allow.frame.minX, y: allow.frame.maxY + 8), font: Fonts.sans(12), color: Theme.danger)
         }
 
         // Recent snips header
@@ -4009,10 +4078,13 @@ final class AppController: NSObject, NSApplicationDelegate {
             return
         }
         if overlay != nil || capturing { return }
-        if !CGPreflightScreenCaptureAccess() {
-            CGRequestScreenCaptureAccess()
-            Toast.show("Allow screen recording",
-                       "Turn on SnapNote under System Settings > Privacy & Security > Screen & System Audio Recording, then quit SnapNote and open it again.",
+        if !ScreenAccess.granted {
+            // Ask macOS once per run; after that, show Home, which has Open Settings and Restart SnapNote.
+            let first = !ScreenAccess.asked
+            ScreenAccess.request()
+            if !first { homeWasOpen = true }
+            Toast.show("Screen recording is off",
+                       "Turn on SnapNote under System Settings > Privacy & Security > Screen & System Audio Recording, then click Restart SnapNote.",
                        ms: 12000, error: true)
             backHome()
             return

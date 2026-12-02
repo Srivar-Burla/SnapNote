@@ -83,7 +83,7 @@ namespace SnapNote
             Controls.Add(openFolder);
 
             figure = new SnipFigure();
-            figure.Zone = delegate { return RectangleToScreen(new Rectangle(0, Ui.S(HeaderH), ClientSize.Width, Ui.S(HeroH))); };
+            figure.Zone = delegate { return RectangleToScreen(new Rectangle(0, Ui.S(HeaderH) + yOff, ClientSize.Width, Ui.S(HeroH))); };
             Controls.Add(figure);
 
             scroller = new Panel();
@@ -133,12 +133,21 @@ namespace SnapNote
         // doesn't strand the content in a corner. The snips grid fills the column's width.
         int ColX { get { return Math.Max(Ui.S(32), (ClientSize.Width - Ui.S(MaxW)) / 2); } }
         int ColW { get { return ClientSize.Width - 2 * ColX; } }
+        // When everything fits with room to spare, the hero and snips sit in the middle of the window
+        // instead of leaving a big empty band at the bottom.
+        int yOff;
 
         void DoLayout()
         {
             if (scroller == null) return;
-            int H = ClientSize.Height, cx = ColX, cw = ColW, hh = Ui.S(HeaderH);
-            settingsBtn.Location = new Point(cx + cw - settingsBtn.Width, (hh - settingsBtn.Height) / 2);
+            int H = ClientSize.Height, cx = ColX, cw = ColW, hh0 = Ui.S(HeaderH);
+            settingsBtn.Location = new Point(cx + cw - settingsBtn.Width, (hh0 - settingsBtn.Height) / 2);
+            int below = Ui.S(HeroH) + Ui.S(44), pad = Ui.S(24);
+            snips.FitH = Math.Max(0, H - hh0 - below - pad);
+            int c, w, th;
+            int grid = snips.Metrics(cw + Ui.S(8) - SystemInformation.VerticalScrollBarWidth - 2, out c, out w, out th);
+            yOff = Math.Max(0, (H - hh0 - below - grid - pad) / 2);
+            int hh = hh0 + yOff;
             updateChip.Location = new Point(settingsBtn.Left - Ui.S(8) - updateChip.Width, settingsBtn.Top);
 
             // Hero: words and Capture on the left, the figure on the right, both inside the column
@@ -215,7 +224,7 @@ namespace SnapNote
             using (Pen p = new Pen(Theme.Line)) g.DrawLine(p, 0, hh - 1, W, hh - 1);
 
             // Hero
-            int x = pad, y = hh + Ui.S(34);
+            int x = pad, y = hh + yOff + Ui.S(34);
             TextRenderer.DrawText(g, "Snap it, mark it,", Ui.Medium(24), new Point(x, y), Theme.Ink, Theme.Surface, Ui.TextFlags);
             TextRenderer.DrawText(g, "share it with AI.", Ui.Medium(24), new Point(x, y + Ui.S(32)), Theme.InkMuted, Theme.Surface, Ui.TextFlags);
             if (HotkeyText != null)
@@ -622,12 +631,13 @@ namespace SnapNote
     // Grid of past snips (the PNGs in the save folder), newest first. Click one to preview it in SnapNote.
     class Snips : Control
     {
-        class Item { public string Png, Note; public DateTime When; public Bitmap Thumb; public bool Tried; }
+        class Item { public string Png, Note; public DateTime When; public Bitmap Thumb; public bool Tried; public int ForW; }
 
         readonly List<Item> items = new List<Item>();
         string loadedDir;
         DateTime loadedStamp;
         int hover = -1, cols = 1, tileW, tileH;
+        public int FitH;   // height the grid can use without scrolling; Home sets it
         public event Action<string> Open;
         public int Count { get { return items.Count; } }
         public List<string> Paths() { List<string> l = new List<string>(); foreach (Item it in items) l.Add(it.Png); return l; }
@@ -688,15 +698,40 @@ namespace SnapNote
             return null;
         }
 
-        public void Relayout()
+        // Tiles grow to use the space: pick the fewest columns (largest tiles, up to 560 wide) that still
+        // show every snip without scrolling. With more snips than fit, use ~240-wide tiles and scroll.
+        public int Metrics(int width, out int c, out int w, out int th)
         {
             int gap = Ui.S(16);
-            int avail = Math.Max(Ui.S(160), Width - Ui.S(8));
-            cols = Math.Max(1, (avail + gap) / (Ui.S(180) + gap));
-            tileW = (avail - gap * (cols - 1)) / cols;
-            tileH = (int)(tileW * 0.62f) + Ui.S(50);
-            int rows = (items.Count + cols - 1) / cols;
-            int h = items.Count == 0 ? Ui.S(140) : rows * (tileH + gap) + Ui.S(8);
+            int avail = Math.Max(Ui.S(160), width - Ui.S(8));
+            int n = items.Count;
+            int maxCols = Math.Max(1, (avail + gap) / (Ui.S(220) + gap));
+            int total;
+            if (n > 0 && FitH > 0)
+            {
+                for (c = 1; c <= maxCols; c++)
+                {
+                    total = Grid(avail, c, n, out w, out th);
+                    if (w > Ui.S(560)) continue;
+                    if (total <= FitH) return total;
+                }
+            }
+            c = Math.Min(maxCols, Math.Max(1, (avail + gap) / (Ui.S(240) + gap)));
+            return Grid(avail, c, n, out w, out th);
+        }
+
+        static int Grid(int avail, int c, int n, out int w, out int th)
+        {
+            int gap = Ui.S(16);
+            w = (avail - gap * (c - 1)) / c;
+            th = (int)(w * 0.62f) + Ui.S(50);
+            int rows = (n + c - 1) / c;
+            return n == 0 ? Ui.S(140) : rows * (th + gap) + Ui.S(8);
+        }
+
+        public void Relayout()
+        {
+            int h = Metrics(Width, out cols, out tileW, out tileH);
             if (Parent != null) h = Math.Max(h, Parent.ClientSize.Height - 1);
             Height = h;
             Invalidate();
@@ -771,7 +806,13 @@ namespace SnapNote
                 using (GraphicsPath gp = Ui.Round(new RectangleF(img.X + 0.5f, img.Y + 0.5f, img.Width - 1, img.Height - 1), Ui.S(8)))
                 {
                     using (SolidBrush b = new SolidBrush(Theme.Sunken)) g.FillPath(b, gp);
-                    if (!it.Tried) { it.Tried = true; it.Thumb = MakeThumb(it.Png, img.Width * 2, img.Height * 2); }
+                    if (!it.Tried || (it.Thumb != null && it.ForW < img.Width * 2 * 9 / 10))
+                    {
+                        // First paint, or the tile has grown since the thumbnail was made
+                        if (it.Thumb != null) it.Thumb.Dispose();
+                        it.Tried = true; it.ForW = img.Width * 2;
+                        it.Thumb = MakeThumb(it.Png, img.Width * 2, img.Height * 2);
+                    }
                     if (it.Thumb != null)
                     {
                         Region old = g.Clip;

@@ -18,7 +18,7 @@ Nothing else is downloaded. No Python, no Homebrew.
 1. Unzip and put the **SnapNote** folder somewhere it can stay, for example **Applications** or **Documents**.
 2. Right-click **Set up SnapNote.command** and choose **Open**, then **Open** again. (macOS asks because the script isn't from the App Store.)
 3. A Terminal window builds **SnapNote.app** in this folder (about 30 seconds) and opens it.
-4. **Allow Screen Recording.** The first capture asks for it. Turn SnapNote on under **System Settings > Privacy & Security > Screen & System Audio Recording** (called **Screen Recording** on older macOS). Then quit SnapNote from its menu bar icon and open **SnapNote.app** again.
+4. **Allow Screen Recording.** The first capture asks for it. Turn SnapNote on under **System Settings > Privacy & Security > Screen & System Audio Recording** (called **Screen Recording** on older macOS). Then click **Restart SnapNote** on the Home window (or quit SnapNote from its menu bar icon and open **SnapNote.app** again). SnapNote asks macOS only once per run; after that, Home shows **Open Settings** and **Restart SnapNote**.
 5. **Optional, for one-⌘V pasting:** the first time you use **Copy for chat**, macOS asks to let SnapNote control your computer. Turn it on under **Privacy & Security > Accessibility**. Without it, SnapNote puts the image and text on the clipboard together instead.
 
 Leave SnapNote.app inside the SnapNote folder, because its `settings.ini` sits next to it.
@@ -94,13 +94,14 @@ The hotkey is **Control+Shift+S** because ⌘⇧3, 4 and 5 belong to the Mac's o
 - **The captured screen is black:** macOS isn't letting SnapNote see the screen, usually because SnapNote was rebuilt after you allowed it (macOS treats the rebuilt app as a new one). In **System Settings > Privacy & Security > Screen & System Audio Recording**, select SnapNote and remove it with the **minus** button, add **SnapNote.app** again with **plus** and turn it on, then quit SnapNote from the menu bar and open it again. Running setup again also clears the old entry, so macOS asks afresh. `snapnote.log` in this folder records each capture (method, size and brightness), which helps if it still fails.
 - **The capture shows only your wallpaper, or a "Could not capture" message:** Screen Recording isn't allowed yet. See step 4 above, then quit and reopen SnapNote.
 - **Pressing ⌘V pastes only the image:** allow SnapNote under **Accessibility** (step 5), or raise `SmartPasteDelayMs` in settings.ini (try 700).
+- **SnapNote keeps saying Screen Recording is off, but the toggle is on:** the toggle belongs to an older build. After an update or a setup run, macOS treats SnapNote as a new app. Remove SnapNote from the list with **–**, press the shortcut and allow it again, then click **Restart SnapNote**.
 - **After running setup again, permissions stop working:** rebuilding makes a new app as far as macOS is concerned. Remove SnapNote from Screen Recording and Accessibility, add it again, and reopen it.
 
 ## What to check on your Mac (first run)
 
 1. Setup finishes without a red `[!]` line, and **SnapNote.app** appears in the folder with the SnapNote icon (black tile, crop marks, red note bubble).
 2. A crop-marks icon appears in the menu bar, and a card at the top right says "SnapNote is running". There is no Dock icon.
-3. After allowing Screen Recording and reopening, **⌃⇧S** freezes the screen with a dark tint and a hint pill at the top. Dragging shows an ink outline with square handles and a pixel size. Hovering over a window outlines it.
+3. After allowing Screen Recording and reopening, **⌃⇧S** freezes the screen with a dark tint and a hint pill at the top. Dragging shows an ink outline with square handles and a pixel size. Nothing is selected until you drag.
 4. Releasing opens the editor at the image's actual size, on the same desktop: macOS does not switch desktops. The top bar shows Highlight, Arrow, three colour dots, Undo and the tagline.
 5. Drawing a highlight dims the rest of the image slightly and pops up a frosted, see-through bubble with a pointer and the number 1. Typing goes into the bubble.
 6. Drawing an arrow gives it bubble 2. Clicking the arrow shows three nodes. Dragging the middle node curves the arrow, and dragging an end node makes an S-shape.
