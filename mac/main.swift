@@ -3104,6 +3104,7 @@ final class SnipsView: NSView {
     var thumbs: [URL: NSImage] = [:]
     var hover = -1
     var cols = 1, tileW: CGFloat = 200, tileH: CGFloat = 170
+    var fitH: CGFloat = 0   // height the grid can use without scrolling; Home sets it
     var onOpen: ((URL) -> Void)? = nil
     override var isFlipped: Bool { return true }
 
@@ -3128,14 +3129,32 @@ final class SnipsView: NSView {
         relayout()
     }
 
-    func relayout() {
+    // Tiles grow to use the space: pick the fewest columns (largest tiles, up to 560 wide) that still
+    // show every snip without scrolling. With more snips than fit, use ~240-wide tiles and scroll.
+    func metrics(_ width: CGFloat) -> (cols: Int, w: CGFloat, h: CGFloat, total: CGFloat) {
         let gap: CGFloat = 16
-        let avail = max(160, bounds.width - 8)
-        cols = max(1, Int((avail + gap) / (180 + gap)))
-        tileW = floor((avail - gap * CGFloat(cols - 1)) / CGFloat(cols))
-        tileH = floor(tileW * 0.62) + 50
-        let rows = (items.count + cols - 1) / cols
-        var h: CGFloat = items.isEmpty ? 140 : CGFloat(rows) * (tileH + gap) + 8
+        let avail = max(160, width - 8)
+        let n = items.count
+        func m(_ c: Int) -> (cols: Int, w: CGFloat, h: CGFloat, total: CGFloat) {
+            let w = floor((avail - gap * CGFloat(c - 1)) / CGFloat(c)), h = floor(w * 0.62) + 50
+            let rows = (n + c - 1) / c
+            return (c, w, h, n == 0 ? 140 : CGFloat(rows) * (h + gap) + 8)
+        }
+        let maxCols = max(1, Int((avail + gap) / (220 + gap)))
+        if n > 0 && fitH > 0 {
+            for c in 1...maxCols {
+                let r = m(c)
+                if r.w > 560 { continue }
+                if r.total <= fitH { return r }
+            }
+        }
+        return m(min(maxCols, max(1, Int((avail + gap) / (240 + gap)))))
+    }
+
+    func relayout() {
+        let r = metrics(bounds.width)
+        cols = r.cols; tileW = r.w; tileH = r.h
+        var h = r.total
         if let sv = enclosingScrollView { h = max(h, sv.contentSize.height) }
         setFrameSize(NSSize(width: bounds.width, height: h))
         needsDisplay = true
@@ -3169,7 +3188,7 @@ final class SnipsView: NSView {
     }
 
     func thumb(_ u: URL, _ size: CGSize) -> NSImage? {
-        if let t = thumbs[u] { return t }
+        if let t = thumbs[u], max(t.size.width, t.size.height) >= max(size.width, size.height) * 1.8 { return t }
         guard let src = CGImageSourceCreateWithURL(u as CFURL, nil) else { return nil }
         let opts: [CFString: Any] = [kCGImageSourceCreateThumbnailFromImageAlways: true,
                                      kCGImageSourceThumbnailMaxPixelSize: Int(max(size.width, size.height) * 2),
@@ -3345,7 +3364,7 @@ final class HomeWindow: NSObject, NSWindowDelegate {
     @objc(mouseExited:) func mouseExited(with event: NSEvent) { figure.aim(nil) }
     func track(_ event: NSEvent) {
         let p = root.convert(event.locationInWindow, from: nil)
-        let hh = HomeWindow.headerH + HomeWindow.top
+        let hh = HomeWindow.headerH + HomeWindow.top + yOff
         if p.y > hh && p.y < hh + HomeWindow.heroH { figure.aim(figure.convert(event.locationInWindow, from: nil)) }
         else { figure.aim(nil) }
     }
@@ -3378,11 +3397,19 @@ final class HomeWindow: NSObject, NSWindowDelegate {
     static let maxW: CGFloat = 1080
     var colX: CGFloat { return max(32, (root.bounds.width - HomeWindow.maxW) / 2) }
     var colW: CGFloat { return root.bounds.width - 2 * colX }
+    // When everything fits with room to spare, the hero and snips sit in the middle of the window
+    // instead of leaving a big empty band at the bottom.
+    var yOff: CGFloat = 0
 
     func doLayout() {
         let H = root.bounds.height, cx = colX, cw = colW
-        let hh = HomeWindow.headerH + HomeWindow.top
+        let hh0 = HomeWindow.headerH + HomeWindow.top
         let by = HomeWindow.top + (HomeWindow.headerH - 30) / 2 - 6
+        let below = HomeWindow.heroH + 44
+        snips.fitH = max(0, H - hh0 - below - 24)
+        let grid = snips.metrics(cw + 8 - max(0, scroll.frame.width - scroll.contentSize.width)).total
+        yOff = max(0, floor((H - hh0 - below - grid - 24) / 2))
+        let hh = hh0 + yOff
         settingsBtn.frame = CGRect(x: cx + cw - settingsBtn.preferredWidth, y: by, width: settingsBtn.preferredWidth, height: 30)
         updateChip.frame = CGRect(x: settingsBtn.frame.minX - 8 - updateChip.preferredWidth, y: by, width: updateChip.preferredWidth, height: 30)
 
@@ -3410,7 +3437,7 @@ final class HomeWindow: NSObject, NSWindowDelegate {
     func paintRoot(_ v: NSView) {
         Theme.surface.setFill(); v.bounds.fill()
         let W = v.bounds.width, pad = colX
-        let top = HomeWindow.top, hh = HomeWindow.headerH + top
+        let top = HomeWindow.top, hh0 = HomeWindow.headerH + top, hh = hh0 + yOff
         // Header (under the transparent title bar, right of the window buttons)
         let lx: CGFloat = max(84, colX)
         drawLogo(CGRect(x: lx, y: top + (HomeWindow.headerH - 26) / 2 - 6, width: 26, height: 26), ring: Theme.dark)
@@ -3420,7 +3447,7 @@ final class HomeWindow: NSObject, NSWindowDelegate {
         drawText("SnapNote", at: CGPoint(x: lx + 36, y: by), font: bf, color: Theme.ink)
         let vs = textSize("v" + appVersion, Fonts.mono(11))
         drawText("v" + appVersion, at: CGPoint(x: lx + 36 + bs.width + 8, y: by + bs.height - vs.height - 1), font: Fonts.mono(11), color: Theme.inkMuted)
-        Theme.line.setFill(); CGRect(x: 0, y: hh - 1, width: W, height: 1).fill()
+        Theme.line.setFill(); CGRect(x: 0, y: hh0 - 1, width: W, height: 1).fill()
 
         // Hero
         drawText("Snap it, mark it,", at: CGPoint(x: pad, y: hh + 34), font: Fonts.sans(24, medium: true), color: Theme.ink)
