@@ -9,7 +9,7 @@ import ImageIO
 import ApplicationServices
 import ScreenCaptureKit
 
-let appVersion = "0.7"
+let appVersion = "0.8"
 let tagline = "Snap it, mark it, share it with AI or save it."
 
 // MARK: - Colours and fonts (Linework tokens)
@@ -3248,7 +3248,7 @@ final class HomeWindow: NSObject, NSWindowDelegate {
     let snips = SnipsView()
     let figure = SnipFigureView()
     let capture: LWButton, openFolder: LWButton, settingsBtn: LWButton, updateChip: LWButton, allow: LWButton, restart: LWButton
-    static let headerH: CGFloat = 64, heroH: CGFloat = 230, top: CGFloat = 12
+    static let headerH: CGFloat = 64, top: CGFloat = 12
 
     static var isOpen: Bool { return current?.window.isVisible ?? false }
 
@@ -3270,7 +3270,7 @@ final class HomeWindow: NSObject, NSWindowDelegate {
     override init() {
         let s = HomeWindow.settings!
         let vf = (NSScreen.main ?? NSScreen.screens[0]).visibleFrame
-        let W = min(900, vf.width - 40), H = min(640, vf.height - 40)
+        let W = min(1000, vf.width - 40), H = min(720, vf.height - 40)
         window = HomeWindowFrame(contentRect: NSRect(x: 0, y: 0, width: W, height: H),
                                  styleMask: [.titled, .closable, .miniaturizable, .resizable, .fullSizeContentView], backing: .buffered, defer: false)
         capture = LWButton("Capture", kind: .primary)
@@ -3365,7 +3365,7 @@ final class HomeWindow: NSObject, NSWindowDelegate {
     func track(_ event: NSEvent) {
         let p = root.convert(event.locationInWindow, from: nil)
         let hh = HomeWindow.headerH + HomeWindow.top + yOff
-        if p.y > hh && p.y < hh + HomeWindow.heroH { figure.aim(figure.convert(event.locationInWindow, from: nil)) }
+        if p.y > hh && p.y < hh + heroH { figure.aim(figure.convert(event.locationInWindow, from: nil)) }
         else { figure.aim(nil) }
     }
 
@@ -3394,18 +3394,22 @@ final class HomeWindow: NSObject, NSWindowDelegate {
 
     // Everything sits in one centred column (at most maxW wide), so a big or maximised window
     // doesn't strand the content in a corner. The snips grid fills the column's width.
-    static let maxW: CGFloat = 1080
+    static let maxW: CGFloat = 1200
     var colX: CGFloat { return max(32, (root.bounds.width - HomeWindow.maxW) / 2) }
     var colW: CGFloat { return root.bounds.width - 2 * colX }
     // When everything fits with room to spare, the hero and snips sit in the middle of the window
     // instead of leaving a big empty band at the bottom.
     var yOff: CGFloat = 0
+    // The hero (words, Capture and the hairline figure) grows with the window, so the figure
+    // fills it instead of floating in empty space. textY is where the headline starts.
+    var heroH: CGFloat = 280, textY: CGFloat = 34
 
     func doLayout() {
         let H = root.bounds.height, cx = colX, cw = colW
         let hh0 = HomeWindow.headerH + HomeWindow.top
         let by = HomeWindow.top + (HomeWindow.headerH - 30) / 2 - 6
-        let below = HomeWindow.heroH + 44
+        heroH = min(520, max(280, floor((H - hh0) * 0.45)))
+        let below = heroH + 44
         snips.fitH = max(0, H - hh0 - below - 24)
         let grid = snips.metrics(cw + 8 - max(0, scroll.frame.width - scroll.contentSize.width)).total
         yOff = max(0, floor((H - hh0 - below - grid - 24) / 2))
@@ -3414,11 +3418,14 @@ final class HomeWindow: NSObject, NSWindowDelegate {
         updateChip.frame = CGRect(x: settingsBtn.frame.minX - 8 - updateChip.preferredWidth, y: by, width: updateChip.preferredWidth, height: 30)
 
         // Hero: words and Capture on the left, the figure on the right, both inside the column
-        let fw = min(380, max(0, cw * 0.45))
-        figure.frame = CGRect(x: cx + cw - fw, y: hh + 8, width: fw, height: HomeWindow.heroH - 16)
-        figure.isHidden = fw < 180
-        capture.frame = CGRect(x: cx, y: hh + 118, width: capture.preferredWidth + 8, height: 40)
         let granted = ScreenAccess.granted
+        let blockH: CGFloat = granted ? 124 : 192
+        textY = max(24, floor((heroH - blockH) / 2))
+        // The figure's frame reaches a little past the hero (its art has room above for the lifted card)
+        let figH = heroH + 24, fw = min(cw * 0.6, figH * 1.75, cw - (granted ? 420 : 600))
+        figure.frame = CGRect(x: cx + cw - fw, y: max(hh - 12, hh0 + 1), width: max(0, fw), height: figH)   // never over the header line
+        figure.isHidden = fw < 180
+        capture.frame = CGRect(x: cx, y: hh + textY + 84, width: capture.preferredWidth + 8, height: 40)
         allow.isHidden = granted
         restart.isHidden = granted
         allow.title = ScreenAccess.asked ? "Open Settings" : "Allow Screen Recording"; allow.needsDisplay = true
@@ -3426,7 +3433,7 @@ final class HomeWindow: NSObject, NSWindowDelegate {
         restart.frame = CGRect(x: allow.frame.maxX + 8, y: allow.frame.minY, width: restart.preferredWidth, height: 30)
 
         // Recent snips: the folder button sits in the section's own header row, next to its title
-        let listTop = hh + HomeWindow.heroH + 44
+        let listTop = hh + heroH + 44
         let rs = textSize("RECENT SNIPS", Fonts.mono(11)).width + (snips.items.isEmpty ? 0 : textSize("\(snips.items.count)", Fonts.mono(11)).width + 8)
         openFolder.frame = CGRect(x: cx + rs + 14, y: listTop - 40, width: openFolder.preferredWidth, height: 28)
         scroll.frame = CGRect(x: cx - 4, y: listTop, width: cw + 8, height: max(40, H - listTop))
@@ -3450,8 +3457,8 @@ final class HomeWindow: NSObject, NSWindowDelegate {
         Theme.line.setFill(); CGRect(x: 0, y: hh0 - 1, width: W, height: 1).fill()
 
         // Hero
-        drawText("Snap it, mark it,", at: CGPoint(x: pad, y: hh + 34), font: Fonts.sans(24, medium: true), color: Theme.ink)
-        drawText("share it with AI.", at: CGPoint(x: pad, y: hh + 66), font: Fonts.sans(24, medium: true), color: Theme.inkMuted)
+        drawText("Snap it, mark it,", at: CGPoint(x: pad, y: hh + textY), font: Fonts.sans(24, medium: true), color: Theme.ink)
+        drawText("share it with AI.", at: CGPoint(x: pad, y: hh + textY + 32), font: Fonts.sans(24, medium: true), color: Theme.inkMuted)
         if HomeWindow.hotkeyText != nil {
             drawText("or press it anywhere", at: CGPoint(x: capture.frame.maxX + 14, y: capture.frame.minY + 12), font: Fonts.sans(12), color: Theme.inkFaint)
         }

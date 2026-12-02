@@ -22,7 +22,7 @@ namespace SnapNote
         readonly Snips snips;
         readonly Panel scroller;
 
-        const int HeaderH = 64, HeroH = 230, MaxW = 1080;
+        const int HeaderH = 64, MaxW = 1200;
 
         public static void Open()
         {
@@ -53,7 +53,7 @@ namespace SnapNote
             KeyPreview = true;
             MinimumSize = new Size(Ui.S(640), Ui.S(480));
             try { Icon = Icons.App(); } catch { }
-            int w = Math.Min(Ui.S(900), wa.Width - Ui.S(40)), h = Math.Min(Ui.S(640), wa.Height - Ui.S(40));
+            int w = Math.Min(Ui.S(1000), wa.Width - Ui.S(40)), h = Math.Min(Ui.S(720), wa.Height - Ui.S(40));
             Bounds = new Rectangle(wa.X + (wa.Width - w) / 2, wa.Y + (wa.Height - h) / 2, w, h);
 
             capture = new LwButton();
@@ -83,7 +83,7 @@ namespace SnapNote
             Controls.Add(openFolder);
 
             figure = new SnipFigure();
-            figure.Zone = delegate { return RectangleToScreen(new Rectangle(0, Ui.S(HeaderH) + yOff, ClientSize.Width, Ui.S(HeroH))); };
+            figure.Zone = delegate { return RectangleToScreen(new Rectangle(0, Ui.S(HeaderH) + yOff, ClientSize.Width, heroH)); };
             Controls.Add(figure);
 
             scroller = new Panel();
@@ -136,13 +136,17 @@ namespace SnapNote
         // When everything fits with room to spare, the hero and snips sit in the middle of the window
         // instead of leaving a big empty band at the bottom.
         int yOff;
+        // The hero (words, Capture and the hairline figure) grows with the window, so the figure
+        // fills it instead of floating in empty space. textY is where the headline starts.
+        int heroH = 280, textY = 34;
 
         void DoLayout()
         {
             if (scroller == null) return;
             int H = ClientSize.Height, cx = ColX, cw = ColW, hh0 = Ui.S(HeaderH);
             settingsBtn.Location = new Point(cx + cw - settingsBtn.Width, (hh0 - settingsBtn.Height) / 2);
-            int below = Ui.S(HeroH) + Ui.S(44), pad = Ui.S(24);
+            heroH = Math.Min(Ui.S(520), Math.Max(Ui.S(280), (int)((H - hh0) * 0.45f)));
+            int below = heroH + Ui.S(44), pad = Ui.S(24);
             snips.FitH = Math.Max(0, H - hh0 - below - pad);
             int c, w, th;
             int grid = snips.Metrics(cw + Ui.S(8) - SystemInformation.VerticalScrollBarWidth - 2, out c, out w, out th);
@@ -151,13 +155,16 @@ namespace SnapNote
             updateChip.Location = new Point(settingsBtn.Left - Ui.S(8) - updateChip.Width, settingsBtn.Top);
 
             // Hero: words and Capture on the left, the figure on the right, both inside the column
-            int fw = Math.Min(Ui.S(380), Math.Max(0, (int)(cw * 0.45f))), fh = Ui.S(HeroH) - Ui.S(16);
-            figure.Bounds = new Rectangle(cx + cw - fw, hh + Ui.S(8), fw, fh);
+            textY = Math.Max(Ui.S(24), (heroH - Ui.S(124)) / 2);
+            // The figure's frame reaches a little past the hero (its art has room above for the lifted card)
+            int fh = heroH + Ui.S(24);
+            int fw = Math.Max(0, Math.Min(Math.Min((int)(cw * 0.6f), (int)(fh * 1.75f)), cw - Ui.S(420)));
+            figure.Bounds = new Rectangle(cx + cw - fw, Math.Max(hh - Ui.S(12), hh0 + 1), fw, fh);   // never over the header line
             figure.Visible = fw > Ui.S(180);
-            capture.Location = new Point(cx, hh + Ui.S(118));
+            capture.Location = new Point(cx, hh + textY + Ui.S(84));
 
             // Recent snips: the folder button sits in the section's own header row, next to its title
-            int listTop = hh + Ui.S(HeroH) + Ui.S(44);
+            int listTop = hh + heroH + Ui.S(44);
             int rs = TextRenderer.MeasureText("RECENT SNIPS", Ui.Mono(11), Size.Empty, Ui.TextFlags).Width
                 + (snips.Count > 0 ? TextRenderer.MeasureText(snips.Count.ToString(), Ui.Mono(11), Size.Empty, Ui.TextFlags).Width + Ui.S(8) : 0);
             openFolder.Location = new Point(cx + rs + Ui.S(14), listTop - Ui.S(40));
@@ -224,7 +231,7 @@ namespace SnapNote
             using (Pen p = new Pen(Theme.Line)) g.DrawLine(p, 0, hh - 1, W, hh - 1);
 
             // Hero
-            int x = pad, y = hh + yOff + Ui.S(34);
+            int x = pad, y = hh + yOff + textY;
             TextRenderer.DrawText(g, "Snap it, mark it,", Ui.Medium(24), new Point(x, y), Theme.Ink, Theme.Surface, Ui.TextFlags);
             TextRenderer.DrawText(g, "share it with AI.", Ui.Medium(24), new Point(x, y + Ui.S(32)), Theme.InkMuted, Theme.Surface, Ui.TextFlags);
             if (HotkeyText != null)
