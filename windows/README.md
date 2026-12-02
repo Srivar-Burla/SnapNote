@@ -9,7 +9,7 @@ Take a screenshot, highlight the spots you care about, write a comment on each o
 1. Start it: double-click **Run SnapNote.bat** the first time (it builds SnapNote.exe), then **SnapNote.exe**, which carries the SnapNote logo. It sits in the system tray as the logo: a black tile with crop marks and a red note bubble.
    Opening SnapNote (or left-clicking the tray icon) shows the **SnapNote window**: a **Capture** button, your **recent snips** (click one to preview it), and a **Settings** button (switches, the settings file and updates). A small line drawing at the top answers your pointer. Opening SnapNote never starts a capture by itself.
 2. Click **Capture** in the SnapNote window, or press **Win+Shift+C** anywhere (it does exactly the same). The screen freezes.
-   - **Drag** to select an area, **click** to grab the window under the cursor, **Enter** for the whole screen, **Esc** to cancel.
+   - **Drag** to select an area (nothing is selected until you do), **Enter** for the whole screen, **Esc** to cancel.
 3. In the editor:
    - Drag on the image to draw a **Highlight**. A frosted comment bubble pops up next to it, numbered to match. Type your comment; **Enter** finishes it, **Shift+Enter** adds a line.
    - Draw as many highlights as you like: each gets its own bubble and number.

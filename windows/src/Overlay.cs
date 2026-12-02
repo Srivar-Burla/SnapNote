@@ -43,7 +43,6 @@ namespace SnapNote
             SetStyle(ControlStyles.UserPaint | ControlStyles.AllPaintingInWmPaint | ControlStyles.OptimizedDoubleBuffer | ControlStyles.Opaque, true);
             Bounds = vs;
             Ui.Scale = Native.DpiScaleAt(Cursor.Position.X, Cursor.Position.Y);
-            hover = Pick(PointToClientSafe(Cursor.Position));
         }
 
         Point PointToClientSafe(Point screen) { return new Point(screen.X - vs.X, screen.Y - vs.Y); }
@@ -166,7 +165,6 @@ namespace SnapNote
                 if (!dragging && (Math.Abs(e.X - down.X) > 3 || Math.Abs(e.Y - down.Y) > 3)) dragging = true;
                 if (dragging) sel = Norm(down, e.Location);
             }
-            else hover = Pick(e.Location);
             Refresh2();
         }
 
@@ -174,7 +172,9 @@ namespace SnapNote
         {
             if (e.Button != MouseButtons.Left || !mouseIsDown) return;
             mouseIsDown = false;
-            Selection = dragging ? sel : Pick(e.Location);
+            // Only a drag makes a selection; nothing is picked for you. A plain click does nothing.
+            if (!dragging) return;
+            Selection = sel;
             Selection.Intersect(ClientRectangle);
             Close();
         }
@@ -190,7 +190,7 @@ namespace SnapNote
         }
 
         // Hint pill at the top centre of the monitor under the cursor
-        const string Hint = "Drag to select   ·   Click a window   ·   Enter for full screen   ·   Esc to cancel";
+        const string Hint = "Drag to select   ·   Enter for full screen   ·   Esc to cancel";
 
         Rectangle PillRect()
         {
