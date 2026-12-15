@@ -315,7 +315,7 @@ namespace SnapNote
             int y = Ui.S(64);
             Add("One paste for image and text", "SmartPaste", Program.Cfg.SmartPaste, delegate (bool v) { Program.Cfg.SmartPaste = v; }, ref y);
             Add("Keep every snip in Recent snips", "KeepHistory", Program.Cfg.KeepHistory, delegate (bool v) { Program.Cfg.KeepHistory = v; }, ref y);
-            Add("Put the note inside the image", "NoteInImage", Program.Cfg.NoteInImage, delegate (bool v) { Program.Cfg.NoteInImage = v; }, ref y);
+            Add("Put the note and comments inside the image", "NoteInImage", Program.Cfg.NoteInImage, delegate (bool v) { Program.Cfg.NoteInImage = v; }, ref y);
             Add("Little animations", "Animations", Program.Cfg.Animations, delegate (bool v) { Program.Cfg.Animations = v; }, ref y);
             Add("Look for updates automatically", "CheckForUpdates", Program.Cfg.CheckForUpdates, delegate (bool v) { Program.Cfg.CheckForUpdates = v; if (v) Updater.Check(false); }, ref y);
 

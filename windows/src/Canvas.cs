@@ -311,9 +311,10 @@ namespace SnapNote
         }
 
         // Everything that should be visible: the image plus bubbles that stick out of it.
-        public static RectangleF Content(List<Shape> shapes, Size img, bool final)
+        public static RectangleF Content(List<Shape> shapes, Size img, bool final, bool bubbles = true)
         {
             RectangleF r = new RectangleF(0, 0, img.Width, img.Height);
+            if (!bubbles) return r;
             foreach (Shape s in shapes)
             {
                 if (final && s.Comment.Length == 0) continue;
@@ -322,8 +323,9 @@ namespace SnapNote
             return r;
         }
 
+        // bubbles: false draws only the highlights, arrows and number badges (the comments go out as text instead).
         public static void DrawAll(Graphics g, Bitmap img, Bitmap blur, List<Shape> shapes, Shape live, bool final,
-                                   Shape editing, int caret, bool caretOn, Shape hover, Shape selected)
+                                   Shape editing, int caret, bool caretOn, Shape hover, Shape selected, bool bubbles = true)
         {
             Size isz = img.Size;
             animate = !final && Fx.On;
@@ -368,6 +370,7 @@ namespace SnapNote
                 g.Restore(bs);
             }
             if (live != null) DrawBadge(g, BadgeFor(live, isz), live.Color, num + 1);
+            if (!bubbles) return;
 
             num = 0;
             foreach (Shape s in shapes)

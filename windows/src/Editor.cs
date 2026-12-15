@@ -99,7 +99,7 @@ namespace SnapNote
             note.Box.Cue = "Your overall question (optional). For specific spots, draw a highlight and type in its bubble.";
             note.Box.TextChanged += delegate { lastWasShape = false; };
             burn = new LwSwitch();
-            burn.Text = "Put note inside the image";
+            burn.Text = "Put notes inside the image";
             burn.Checked = Program.Cfg.NoteInImage;
             btnSave = new LwButton();
             btnSave.Kind = LwButton.Kinds.Secondary;
@@ -280,13 +280,13 @@ namespace SnapNote
             return base.ProcessCmdKey(ref msg, keyData);
         }
 
-        // Image with highlights, arrows and comment bubbles; optionally with the note as a caption strip under it.
-        // If a bubble sticks out past the edge of a small capture, the image grows to make room for it.
-        public Bitmap Render(string caption)
+        // Image with highlights, arrows and numbers; with bubbles also the comment bubbles, and with a caption the
+        // note as a strip under it. If a bubble sticks out past the edge of a small capture, the image grows to fit.
+        public Bitmap Render(string caption, bool bubbles)
         {
             canvas.EndEdit();
             float k = capScale;
-            RectangleF cb = Ann.Content(canvas.Shapes, img.Size, true);
+            RectangleF cb = Ann.Content(canvas.Shapes, img.Size, true, bubbles);
             Rectangle area = new Rectangle(0, 0, img.Width, img.Height);
             if (cb.Left < 0 || cb.Top < 0 || cb.Right > img.Width || cb.Bottom > img.Height)
             {
@@ -301,7 +301,7 @@ namespace SnapNote
                 g.TranslateTransform(-area.X, -area.Y);
                 g.DrawImage(img, 0, 0, img.Width, img.Height);
                 g.InterpolationMode = InterpolationMode.HighQualityBilinear;
-                Ann.DrawAll(g, img, canvas.Blur, canvas.Shapes, null, true, null, -1, false, null, null);
+                Ann.DrawAll(g, img, canvas.Blur, canvas.Shapes, null, true, null, -1, false, null, null, bubbles);
             }
             if (string.IsNullOrEmpty(caption)) return annotated;
 
@@ -350,24 +350,26 @@ namespace SnapNote
         void DoCopy(bool forChat)
         {
             string noteOnly = note.Box.Text.Trim();
-            // Bubble comments are always drawn on the image. The pasted text also lists them by number,
-            // unless the note is being put inside the image (then everything is in the picture).
-            bool inImage = forChat && burn.Checked && noteOnly.Length > 0;
-            string n = inImage ? noteOnly : ChatText(noteOnly);
+            string allText = ChatText(noteOnly);
+            // Switch on: the note and the comments are drawn in the image and nothing is pasted as text.
+            // Switch off: the image shows only the marks and their numbers; the note and comments go as text.
+            // Copy image (not for chat) has no text to carry them, so it keeps the comment bubbles.
+            bool inImage = forChat && burn.Checked;
+            string n = inImage ? "" : allText;
             string title, body;
             Bitmap snap = null;
-            using (Bitmap final = Render(inImage ? n : null))
+            using (Bitmap final = Render(inImage && noteOnly.Length > 0 ? noteOnly : null, inImage || !forChat))
             {
                 bool ok;
-                if (!forChat || n.Length == 0)
-                {
-                    ok = Clip.Put(final, null);
-                    title = "Screenshot copied"; body = "Paste it with Ctrl+V.";
-                }
-                else if (inImage)
+                if (inImage && allText.Length > 0)
                 {
                     ok = Clip.Put(final, null);
                     title = "Screenshot and note copied"; body = "Your note is inside the image. Paste it with Ctrl+V.";
+                }
+                else if (!forChat || n.Length == 0)
+                {
+                    ok = Clip.Put(final, null);
+                    title = "Screenshot copied"; body = "Paste it with Ctrl+V.";
                 }
                 else if (Program.Cfg.SmartPaste && (ok = Clip.Put(final, null)) && SmartPaste.Arm(n))
                 {
@@ -385,7 +387,7 @@ namespace SnapNote
                     Toast.Show("Could not copy", "Another app is holding the clipboard. Try again.", 4000, true);
                     return;
                 }
-                Save(final, n);
+                Save(final, allText);
                 snap = new Bitmap(final);
             }
             if (Program.Cfg.NoteInImage != burn.Checked)
@@ -424,16 +426,17 @@ namespace SnapNote
             catch { return false; }
         }
 
-        // Save button: the marked-up image (with bubbles) as a PNG, plus a .txt with the note and comments.
+        // Save button: the marked-up image as a PNG (bubbles and note in it when the switch is on),
+        // plus a .txt with the note and comments.
         void DoSave()
         {
             string noteOnly = note.Box.Text.Trim();
-            bool inImage = burn.Checked && noteOnly.Length > 0;
+            bool inImage = burn.Checked;
             string text = ChatText(noteOnly);
             string path;
             bool ok;
             Bitmap snap = null;
-            using (Bitmap final = Render(inImage ? noteOnly : null))
+            using (Bitmap final = Render(inImage && noteOnly.Length > 0 ? noteOnly : null, inImage))
             {
                 ok = WriteFiles(final, text, out path);
                 if (ok) snap = new Bitmap(final);

@@ -49,6 +49,7 @@ The original red selection rectangle and single note box were replaced by design
 - [x] Snip previews and update notices (0.5)
 - [x] Capture starts with nothing selected (0.6)
 - [x] Screen Recording asked once per run on macOS (0.7)
+- [x] "Put notes inside the image" switch off keeps comment bubbles out of the pasted image (0.8)
 - [ ] Confirm markup, copy and save end to end on a Mac
 - [ ] Start at login on the Mac without a manual Login Items step
 
