@@ -9,7 +9,7 @@ import ImageIO
 import ApplicationServices
 import ScreenCaptureKit
 
-let appVersion = "0.9"
+let appVersion = "0.9.1"
 let tagline = "Snap it, mark it, share it with AI or save it."
 
 // MARK: - Colours and fonts (Linework tokens)
