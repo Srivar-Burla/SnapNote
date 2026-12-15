@@ -69,8 +69,8 @@ cat > "$APP/Contents/Info.plist" <<'PLIST'
   <key>CFBundleName</key><string>SnapNote</string>
   <key>CFBundleDisplayName</key><string>SnapNote</string>
   <key>CFBundleIdentifier</key><string>local.linework.snapnote</string>
-  <key>CFBundleVersion</key><string>0.9.1</string>
-  <key>CFBundleShortVersionString</key><string>0.9.1</string>
+  <key>CFBundleVersion</key><string>0.9.2</string>
+  <key>CFBundleShortVersionString</key><string>0.9.2</string>
   <key>CFBundlePackageType</key><string>APPL</string>
   <key>CFBundleExecutable</key><string>SnapNote</string>
   <key>CFBundleIconFile</key><string>AppIcon</string>

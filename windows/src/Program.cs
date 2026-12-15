@@ -12,7 +12,7 @@ namespace SnapNote
 {
     static class Program
     {
-        public const string Version = "0.9.1";
+        public const string Version = "0.9.2";
         public static Settings Cfg;
         public static string Dir;
 
@@ -145,6 +145,7 @@ namespace SnapNote
             menu.Items.Add(new ToolStripMenuItem("Edit settings", null, delegate { OpenPath(Program.Cfg.Path); }));
             menu.Items.Add(new ToolStripMenuItem("Open saved notes", null, delegate { try { Directory.CreateDirectory(Program.SaveDir()); } catch { } OpenPath(Program.SaveDir()); }));
             menu.Items.Add(new ToolStripMenuItem("Open tool folder", null, delegate { OpenPath(Program.Dir); }));
+            menu.Items.Add(new ToolStripMenuItem("About && how to use", null, delegate { GuideDialog.Open(null); }));
             menu.Items.Add(new ToolStripSeparator());
             updateItem = new ToolStripMenuItem("Check for updates", null, delegate
             {

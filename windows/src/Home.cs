@@ -17,7 +17,7 @@ namespace SnapNote
         public static Action CaptureRequested;     // set by the tray app
         public static string HotkeyText;
 
-        readonly LwButton capture, openFolder, settingsBtn, updateChip;
+        readonly LwButton capture, openFolder, settingsBtn, helpBtn, updateChip;
         readonly SnipFigure figure;
         readonly Snips snips;
         readonly Panel scroller;
@@ -71,6 +71,10 @@ namespace SnapNote
             settingsBtn.Click += delegate { SettingsDialog.Open(this); };
             Controls.Add(settingsBtn);
 
+            helpBtn = Small("How to use", LwButton.Kinds.Ghost);
+            helpBtn.Click += delegate { GuideDialog.Open(this); };
+            Controls.Add(helpBtn);
+
             updateChip = Small("Update", LwButton.Kinds.Primary);
             updateChip.Visible = false;
             updateChip.Click += delegate { if (Updater.Available != null) UpdateDialog.Open(Updater.Available); };
@@ -102,6 +106,7 @@ namespace SnapNote
                 if (e.KeyCode == Keys.Escape) Close();
                 else if (e.KeyCode == Keys.Enter || (e.Control && e.KeyCode == Keys.N)) StartCapture();
                 else if (e.Control && e.KeyCode == Keys.Oemcomma) SettingsDialog.Open(this);
+                else if (e.KeyCode == Keys.F1) GuideDialog.Open(this);
             };
             Activated += delegate { Reload(false); };
             Layout += delegate { DoLayout(); };
@@ -148,7 +153,8 @@ namespace SnapNote
             int grid = snips.Metrics(cw + Ui.S(8) - SystemInformation.VerticalScrollBarWidth - 2, out c, out w, out th);
             yOff = Math.Max(0, (H - hh0 - below - grid - pad) / 2);
             int hh = hh0 + yOff;
-            updateChip.Location = new Point(settingsBtn.Left - Ui.S(8) - updateChip.Width, settingsBtn.Top);
+            helpBtn.Location = new Point(settingsBtn.Left - Ui.S(6) - helpBtn.Width, settingsBtn.Top);
+            updateChip.Location = new Point(helpBtn.Left - Ui.S(8) - updateChip.Width, settingsBtn.Top);
 
             // Hero: words and Capture on the left, the figure on the right, both inside the column
             int fw = Math.Min(Ui.S(380), Math.Max(0, (int)(cw * 0.45f))), fh = Ui.S(HeroH) - Ui.S(16);
