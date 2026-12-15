@@ -9,7 +9,7 @@ import ImageIO
 import ApplicationServices
 import ScreenCaptureKit
 
-let appVersion = "0.7"
+let appVersion = "0.8"
 let tagline = "Snap it, mark it, share it with AI or save it."
 
 // MARK: - Colours and fonts (Linework tokens)
@@ -904,8 +904,9 @@ enum Ann {
     }
 
     // Everything that should be visible: the image plus bubbles that stick out of it.
-    static func content(_ marks: [Mark], _ img: CGSize, isFinal: Bool) -> CGRect {
+    static func content(_ marks: [Mark], _ img: CGSize, isFinal: Bool, bubbles: Bool = true) -> CGRect {
         var r = CGRect(origin: .zero, size: img)
+        if !bubbles { return r }
         for m in marks {
             if isFinal && m.comment.isEmpty { continue }
             r = r.union(bubbleRect(m, img, editing: false, isFinal: isFinal))
@@ -1196,8 +1197,9 @@ enum Ann {
         }
     }
 
+    // bubbles: false draws only the highlights, arrows and number badges (the comments go out as text instead).
     static func drawAll(_ img: CGImage, _ blur: CGImage?, _ marks: [Mark], live: Mark?, isFinal: Bool,
-                        editing: Mark?, caret: Int, caretOn: Bool, hover: Mark?, selected: Mark?) {
+                        editing: Mark?, caret: Int, caretOn: Bool, hover: Mark?, selected: Mark?, bubbles: Bool = true) {
         let isz = CGSize(width: img.width, height: img.height)
         guard let ctx = NSGraphicsContext.current?.cgContext else { return }
         animate = !isFinal && Motion.on
@@ -1240,6 +1242,7 @@ enum Ann {
             ctx.restoreGState()
         }
         if let l = live { drawBadge(badgeRect(l, isz), l.color, num + 1) }
+        if !bubbles { return }
 
         num = 0
         for m in marks {
@@ -1783,7 +1786,7 @@ final class Editor: NSObject, NSWindowDelegate {
     let noteScroll = NSScrollView()
     let note = NoteTextView()
     let burn = NSSwitch()
-    let burnLabel = NSTextField(labelWithString: "Put note inside the image")
+    let burnLabel = NSTextField(labelWithString: "Put notes inside the image")
     var chipRect: LWButton! = nil, chipArrow: LWButton! = nil, btnUndo: LWButton! = nil, btnClose: LWButton! = nil
     var btnSave: LWButton! = nil, btnImg: LWButton! = nil, btnChat: LWButton! = nil
     var dots: [ColorDot] = []
@@ -1975,12 +1978,12 @@ final class Editor: NSObject, NSWindowDelegate {
         return false
     }
 
-    // Image with highlights, arrows and bubbles, optionally with the note as a caption strip under it.
-    // If a bubble sticks out past the edge of a small capture, the image grows to make room for it.
-    func render(caption: String?) -> CGImage? {
+    // Image with highlights, arrows and numbers; with bubbles: true also the comment bubbles, and with a caption
+    // the note as a strip under it. If a bubble sticks out past the edge of a small capture, the image grows to fit.
+    func render(caption: String?, bubbles: Bool) -> CGImage? {
         canvas.endEdit()
         let isz = CGSize(width: img.width, height: img.height)
-        var cb = Ann.content(canvas.marks, isz, isFinal: true)
+        var cb = Ann.content(canvas.marks, isz, isFinal: true, bubbles: bubbles)
         var area = CGRect(origin: .zero, size: isz)
         if cb.minX < 0 || cb.minY < 0 || cb.maxX > isz.width || cb.maxY > isz.height {
             cb = cb.insetBy(dx: -12 * K, dy: -12 * K)
@@ -2017,7 +2020,7 @@ final class Editor: NSObject, NSWindowDelegate {
         cg.saveGState()
         cg.translateBy(x: -area.minX, y: -area.minY)
         drawCG(img, in: CGRect(origin: .zero, size: isz))
-        Ann.drawAll(img, canvas.blur, canvas.marks, live: nil, isFinal: true, editing: nil, caret: -1, caretOn: false, hover: nil, selected: nil)
+        Ann.drawAll(img, canvas.blur, canvas.marks, live: nil, isFinal: true, editing: nil, caret: -1, caretOn: false, hover: nil, selected: nil, bubbles: bubbles)
         cg.restoreGState()
         if let c = caption, !c.isEmpty {
             rgb("#e8e8eb").setFill(); CGRect(x: 0, y: area.height, width: W, height: max(1, K)).fill()
@@ -2051,20 +2054,24 @@ final class Editor: NSObject, NSWindowDelegate {
 
     func doCopy(forChat: Bool) {
         let noteOnly = note.string.trimmingCharacters(in: .whitespacesAndNewlines)
-        let inImage = forChat && burn.state == .on && !noteOnly.isEmpty
-        let text = inImage ? noteOnly : chatText(noteOnly)
-        guard let outImg = render(caption: inImage ? noteOnly : nil) else {
+        let allText = chatText(noteOnly)
+        // Switch on: the note and the comments are drawn in the image and nothing is pasted as text.
+        // Switch off: the image shows only the marks and their numbers; the note and comments go as text.
+        // Copy image (not for chat) has no text to carry them, so it keeps the comment bubbles.
+        let inImage = forChat && burn.state == .on
+        let text = inImage ? "" : allText
+        guard let outImg = render(caption: inImage && !noteOnly.isEmpty ? noteOnly : nil, bubbles: inImage || !forChat) else {
             Toast.show("Could not copy", "The image could not be made. Try again.", error: true)
             return
         }
         var title = "", body = ""
         var ok = true
-        if !forChat || text.isEmpty {
-            ok = Clip.put(outImg, text: nil)
-            title = "Screenshot copied"; body = "Paste it with \u{2318}V."
-        } else if inImage {
+        if inImage && !allText.isEmpty {
             ok = Clip.put(outImg, text: nil)
             title = "Screenshot and note copied"; body = "Your note is inside the image. Paste it with \u{2318}V."
+        } else if !forChat || text.isEmpty {
+            ok = Clip.put(outImg, text: nil)
+            title = "Screenshot copied"; body = "Paste it with \u{2318}V."
         } else if settings.smartPaste && Clip.put(outImg, text: nil) &&
                     SmartPaste.arm(text, delayMs: settings.smartPasteDelayMs, timeoutSec: settings.smartPasteTimeoutSec) {
             title = "Ready to paste"
@@ -2077,7 +2084,7 @@ final class Editor: NSObject, NSWindowDelegate {
                 : "Image and text are both on the clipboard. Some chat apps paste only one of them."
         }
         if !ok { Toast.show("Could not copy", "Try again.", error: true); return }
-        if settings.alsoSaveOnCopy || settings.keepHistory { _ = writeFiles(outImg, text) }
+        if settings.alsoSaveOnCopy || settings.keepHistory { _ = writeFiles(outImg, allText) }
         rememberSwitch()
         let from = window.frame
         window.performClose(nil)
@@ -2103,9 +2110,9 @@ final class Editor: NSObject, NSWindowDelegate {
     // Save: the marked-up image as a PNG, plus a .txt with the note and comments.
     func doSave() {
         let noteOnly = note.string.trimmingCharacters(in: .whitespacesAndNewlines)
-        let inImage = burn.state == .on && !noteOnly.isEmpty
+        let inImage = burn.state == .on
         let text = chatText(noteOnly)
-        guard let outImg = render(caption: inImage ? noteOnly : nil), let url = writeFiles(outImg, text) else {
+        guard let outImg = render(caption: inImage && !noteOnly.isEmpty ? noteOnly : nil, bubbles: inImage), let url = writeFiles(outImg, text) else {
             Toast.show("Could not save", "Check the SaveFolder line in settings.ini.", error: true)
             return
         }
@@ -3542,7 +3549,7 @@ final class SettingsWindow: NSObject, NSWindowDelegate {
         }
         add("One paste for image and text", "SmartPaste", s.smartPaste) { s.smartPaste = $0 }
         add("Keep every snip in Recent snips", "KeepHistory", s.keepHistory) { s.keepHistory = $0 }
-        add("Put the note inside the image", "NoteInImage", s.noteInImage) { s.noteInImage = $0 }
+        add("Put the note and comments inside the image", "NoteInImage", s.noteInImage) { s.noteInImage = $0 }
         add("Little animations", "Animations", s.animations) { s.animations = $0; Motion.setting = $0 }
         add("Look for updates automatically", "CheckForUpdates", s.checkForUpdates) { v in
             s.checkForUpdates = v

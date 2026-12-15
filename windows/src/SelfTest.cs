@@ -47,9 +47,10 @@ namespace SnapNote
                 b.Save(Path.Combine(outDir, "editor-editing.png"), ImageFormat.Png);
             }
             File.WriteAllText(Path.Combine(outDir, "chat-text.txt"), ed.TestChatText());
-            using (Bitmap f = ed.Render(null)) f.Save(Path.Combine(outDir, "final-plain.png"), ImageFormat.Png);
-            using (Bitmap f = ed.Render("Why is this button greyed out? I filled in every field above.")) f.Save(Path.Combine(outDir, "final-with-note.png"), ImageFormat.Png);
-            using (Bitmap f = ed.Render(null))
+            using (Bitmap f = ed.Render(null, true)) f.Save(Path.Combine(outDir, "final-plain.png"), ImageFormat.Png);
+            using (Bitmap f = ed.Render(null, false)) f.Save(Path.Combine(outDir, "final-marks-only.png"), ImageFormat.Png);
+            using (Bitmap f = ed.Render("Why is this button greyed out? I filled in every field above.", true)) f.Save(Path.Combine(outDir, "final-with-note.png"), ImageFormat.Png);
+            using (Bitmap f = ed.Render(null, false))
                 File.WriteAllText(Path.Combine(outDir, "clipboard.txt"), "put=" + Clip.Put(f, null) + " formats=" + string.Join(",", Clipboard.GetDataObject().GetFormats()));
             ed.Close();
 
@@ -65,7 +66,7 @@ namespace SnapNote
                 ed2.DrawToBitmap(b, new Rectangle(0, 0, ed2.Width, ed2.Height));
                 b.Save(Path.Combine(outDir, "small-editor.png"), ImageFormat.Png);
             }
-            using (Bitmap f = ed2.Render(null)) f.Save(Path.Combine(outDir, "small-final.png"), ImageFormat.Png);
+            using (Bitmap f = ed2.Render(null, true)) f.Save(Path.Combine(outDir, "small-final.png"), ImageFormat.Png);
             ed2.Close();
         }
     }
