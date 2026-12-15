@@ -65,3 +65,7 @@ These entries were reconstructed on 14 December 2026 from the Claude Code build 
 ## Entry 11: "I can't find SnapNote on this PC" (7 December 2026)
 
 **It was installed and running, just invisible.** The only shortcut was the Startup one, so there was no Start menu entry to search for. The PC was still on 0.2. It was upgraded to 0.7 from the release tag, keeping `settings.ini` and adding the new settings, with the old version backed up first, and Start menu and Desktop shortcuts were added.
+
+## Entry 12: Permissions that survive updates, 0.9 (15 December 2026)
+
+**Every Mac update asked for Screen Recording again, and the old switch looked on but did nothing.** Both came from ad-hoc signing: each rebuild had a new signature, so macOS treated it as a new app and kept a dead entry for the old one. The 0.2-era fix, a custom signing keychain, had caused repeated Keychain prompts, so SnapNote went back to ad-hoc and accepted the re-ask. File Scout later showed a way without prompts: a self-signed certificate in its own keychain that stays off the keychain search list, joins the list only for the moment of signing, and needs no trust step. SnapNote 0.9 does the same. Setup makes "SnapNote Local Signing" once (`Make SnapNote signing certificate.command`), signs every build with it, and only clears SnapNote's privacy entries when the signature requirement changes. The first certificate-signed build asks one last time; later updates keep the permission.

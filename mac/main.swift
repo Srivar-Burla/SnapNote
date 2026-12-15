@@ -9,7 +9,7 @@ import ImageIO
 import ApplicationServices
 import ScreenCaptureKit
 
-let appVersion = "0.8"
+let appVersion = "0.9"
 let tagline = "Snap it, mark it, share it with AI or save it."
 
 // MARK: - Colours and fonts (Linework tokens)
@@ -2264,11 +2264,25 @@ final class OverlayView: NSView {
 
 // MARK: - Log (snapnote.log next to SnapNote.app), for diagnosing problems on a Mac
 
-// Screen Recording permission. macOS ties the grant to this exact build (SnapNote is ad-hoc signed and
-// rebuilt on this Mac), and CGPreflightScreenCaptureAccess only turns true after SnapNote restarts.
-// So: ask macOS at most once per run, then send people to System Settings and offer a restart.
+// Screen Recording permission. macOS ties the grant to the app's signature. Setup signs SnapNote with its
+// own "SnapNote Local Signing" certificate, so the grant carries over to every later build; an ad-hoc
+// build (no certificate) is a new app to macOS each time. CGPreflightScreenCaptureAccess only turns true
+// after SnapNote restarts. So: ask macOS at most once per run, then send people to System Settings and
+// offer a restart.
 enum ScreenAccess {
     static var asked = false
+    // True when this build is signed with the SnapNote certificate (not ad-hoc), so updates keep permissions.
+    static let stableSignature: Bool = {
+        var code: SecCode?
+        guard SecCodeCopySelf([], &code) == errSecSuccess, let c = code else { return false }
+        var staticCode: SecStaticCode?
+        guard SecCodeCopyStaticCode(c, [], &staticCode) == errSecSuccess, let sc = staticCode else { return false }
+        var info: CFDictionary?
+        guard SecCodeCopySigningInformation(sc, SecCSFlags(rawValue: UInt32(kSecCSSigningInformation)), &info) == errSecSuccess,
+              let d = info as? [String: Any],
+              let certs = d[kSecCodeInfoCertificates as String] as? [SecCertificate], let leaf = certs.first else { return false }
+        return (SecCertificateCopySubjectSummary(leaf) as String?) == "SnapNote Local Signing"
+    }()
     static var granted: Bool { return CGPreflightScreenCaptureAccess() }
     static let settingsURL = "x-apple.systempreferences:com.apple.preference.security?Privacy_ScreenCapture"
 
@@ -2564,7 +2578,7 @@ while kill -0 \(pid) 2>/dev/null; do
   n=$((n+1)); [ $n -ge 60 ] && kill -9 \(pid) 2>/dev/null
   sleep 0.5
 done
-FILES=("main.swift" "Set up SnapNote.command" "AppIcon.icns" "README.md" "app.png" "SnapNote.app")
+FILES=("main.swift" "Set up SnapNote.command" "Make SnapNote signing certificate.command" "AppIcon.icns" "README.md" "app.png" "SnapNote.app")
 mkdir -p "$BAK"
 for f in "${FILES[@]}"; do [ -e "$DIR/$f" ] && cp -Rp "$DIR/$f" "$BAK/"; done
 restore() {
@@ -2579,7 +2593,7 @@ for f in "$NEW"/*; do
   [ "$name" = "settings.ini" ] && continue
   rm -rf "$DIR/$name"; cp -Rp "$f" "$DIR/" || restore
 done
-chmod +x "$DIR/Set up SnapNote.command"
+chmod +x "$DIR/Set up SnapNote.command" "$DIR/Make SnapNote signing certificate.command" 2>/dev/null
 echo "building"
 SNAPNOTE_UNATTENDED=1 /bin/bash "$DIR/Set up SnapNote.command" </dev/null || restore
 [ -x "$DIR/SnapNote.app/Contents/MacOS/SnapNote" ] || restore
@@ -2605,7 +2619,9 @@ final class UpdateWindowView: NSView {
         Theme.sunken.setFill()
         NSBezierPath(roundedRect: notesRect, xRadius: 8, yRadius: 8).fill()
         let line = status.isEmpty
-            ? "After the update, allow Screen Recording once more and restart SnapNote (macOS treats each rebuild as a new app). Your settings and saved notes stay as they are."
+            ? (ScreenAccess.stableSignature
+               ? "Screen Recording, your settings and saved notes all carry over. SnapNote reopens by itself."
+               : "After this update, allow Screen Recording one last time and restart SnapNote. From then on SnapNote is signed with its own certificate on this Mac, so later updates keep the permission. Your settings and saved notes stay as they are.")
             : status
         let attrs: [NSAttributedString.Key: Any] = [.font: Fonts.sans(12), .foregroundColor: isError ? Theme.danger : Theme.inkMuted]
         (line as NSString).draw(with: CGRect(x: 24, y: notesRect.maxY + 14, width: bounds.width - 48, height: 48),
@@ -3854,7 +3870,7 @@ final class AppController: NSObject, NSApplicationDelegate {
     func applicationDidFinishLaunching(_ notification: Notification) {
         settings = Settings(url: folder.appendingPathComponent("settings.ini"))
         Log.url = folder.appendingPathComponent("snapnote.log")
-        Log.write("SnapNote \(appVersion) started on macOS \(ProcessInfo.processInfo.operatingSystemVersionString); screen recording allowed: \(CGPreflightScreenCaptureAccess())")
+        Log.write("SnapNote \(appVersion) started on macOS \(ProcessInfo.processInfo.operatingSystemVersionString); screen recording allowed: \(CGPreflightScreenCaptureAccess()); signature: \(ScreenAccess.stableSignature ? "SnapNote Local Signing" : "ad-hoc")")
         Theme.load(settings.theme)
         buildMainMenu()
         NSApp.setActivationPolicy(.accessory)
