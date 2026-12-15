@@ -9,7 +9,7 @@ import ImageIO
 import ApplicationServices
 import ScreenCaptureKit
 
-let appVersion = "0.9.1"
+let appVersion = "0.9.2"
 let tagline = "Snap it, mark it, share it with AI or save it."
 
 // MARK: - Colours and fonts (Linework tokens)
@@ -3271,7 +3271,7 @@ final class HomeWindow: NSObject, NSWindowDelegate {
     let scroll = NSScrollView()
     let snips = SnipsView()
     let figure = SnipFigureView()
-    let capture: LWButton, openFolder: LWButton, settingsBtn: LWButton, updateChip: LWButton, allow: LWButton, restart: LWButton
+    let capture: LWButton, openFolder: LWButton, settingsBtn: LWButton, helpBtn: LWButton, updateChip: LWButton, allow: LWButton, restart: LWButton
     static let headerH: CGFloat = 64, heroH: CGFloat = 230, top: CGFloat = 12
 
     static var isOpen: Bool { return current?.window.isVisible ?? false }
@@ -3300,6 +3300,7 @@ final class HomeWindow: NSObject, NSWindowDelegate {
         capture = LWButton("Capture", kind: .primary)
         openFolder = LWButton("Open folder", kind: .ghost)
         settingsBtn = LWButton("Settings", kind: .secondary)
+        helpBtn = LWButton("How to use", kind: .ghost)
         updateChip = LWButton("Update", kind: .primary)
         allow = LWButton("Allow Screen Recording", kind: .secondary)
         restart = LWButton("Restart SnapNote", kind: .ghost)
@@ -3351,6 +3352,7 @@ final class HomeWindow: NSObject, NSWindowDelegate {
             }
         }
         settingsBtn.action = { SettingsWindow.open() }
+        helpBtn.action = { GuideWindow.open() }
         openFolder.icon = { r, c in
             let p = NSBezierPath(); let k = r.width / 16
             func P(_ x: CGFloat, _ y: CGFloat) -> CGPoint { return CGPoint(x: r.minX + x * k, y: r.minY + y * k) }
@@ -3368,7 +3370,7 @@ final class HomeWindow: NSObject, NSWindowDelegate {
             self?.doLayout(); self?.root.needsDisplay = true
         }
         restart.action = { ScreenAccess.restart() }
-        for b in [capture, openFolder, settingsBtn, updateChip, allow, restart] { root.addSubview(b) }
+        for b in [capture, openFolder, settingsBtn, helpBtn, updateChip, allow, restart] { root.addSubview(b) }
         root.addSubview(figure)
 
         scroll.drawsBackground = false
@@ -3435,7 +3437,8 @@ final class HomeWindow: NSObject, NSWindowDelegate {
         yOff = max(0, floor((H - hh0 - below - grid - 24) / 2))
         let hh = hh0 + yOff
         settingsBtn.frame = CGRect(x: cx + cw - settingsBtn.preferredWidth, y: by, width: settingsBtn.preferredWidth, height: 30)
-        updateChip.frame = CGRect(x: settingsBtn.frame.minX - 8 - updateChip.preferredWidth, y: by, width: updateChip.preferredWidth, height: 30)
+        helpBtn.frame = CGRect(x: settingsBtn.frame.minX - 6 - helpBtn.preferredWidth, y: by, width: helpBtn.preferredWidth, height: 30)
+        updateChip.frame = CGRect(x: helpBtn.frame.minX - 8 - updateChip.preferredWidth, y: by, width: updateChip.preferredWidth, height: 30)
 
         // Hero: words and Capture on the left, the figure on the right, both inside the column
         let fw = min(380, max(0, cw * 0.45))
@@ -3499,6 +3502,136 @@ final class HomeWindow: NSObject, NSWindowDelegate {
     func windowDidBecomeKey(_ notification: Notification) { reload() }
     func windowDidResize(_ notification: Notification) { doLayout(); root.needsDisplay = true }
     func windowWillClose(_ notification: Notification) { figure.stop() }
+}
+
+// MARK: - About & how to use
+
+// "About & how to use SnapNote": what it is, what it does, the steps, shortcuts and version,
+// in one scrolling Linework page. Opened from the Home window's How to use button, the menu
+// bar icon's menu and SnapNote > About SnapNote.
+final class GuideWindow: NSObject, NSWindowDelegate {
+    static var current: GuideWindow? = nil
+    let window: UpdateWindowFrame
+    let text = NSTextView()
+
+    static func open() {
+        if let c = current { NSApp.activate(ignoringOtherApps: true); c.window.makeKeyAndOrderFront(nil); return }
+        let g = GuideWindow()
+        current = g
+        NSApp.activate(ignoringOtherApps: true)
+        if let home = HomeWindow.current?.window, home.isVisible {
+            let f = home.frame
+            g.window.setFrameOrigin(NSPoint(x: f.midX - g.window.frame.width / 2, y: max(40, f.maxY - 60 - g.window.frame.height)))
+        } else { g.window.center() }
+        g.window.makeKeyAndOrderFront(nil)
+    }
+
+    override init() {
+        let W: CGFloat = 560, H: CGFloat = 640
+        window = UpdateWindowFrame(contentRect: NSRect(x: 0, y: 0, width: W, height: H),
+                                   styleMask: [.titled, .closable, .resizable], backing: .buffered, defer: false)
+        super.init()
+        window.isRestorable = false
+        window.title = "About SnapNote"
+        window.isReleasedWhenClosed = false
+        window.appearance = NSAppearance(named: Theme.dark ? .darkAqua : .aqua)
+        window.backgroundColor = Theme.surface
+        window.minSize = NSSize(width: 420, height: 320)
+        window.collectionBehavior = [.moveToActiveSpace]
+        window.delegate = self
+        window.onEscape = { [weak self] in self?.window.close() }
+        let scroll = NSScrollView(frame: NSRect(x: 0, y: 0, width: W, height: H))
+        scroll.hasVerticalScroller = true
+        scroll.autohidesScrollers = true
+        scroll.drawsBackground = true
+        scroll.backgroundColor = Theme.surface
+        scroll.autoresizingMask = [.width, .height]
+        text.frame = NSRect(x: 0, y: 0, width: W, height: H)
+        text.isEditable = false
+        text.isSelectable = true
+        text.drawsBackground = true
+        text.backgroundColor = Theme.surface
+        text.textContainerInset = NSSize(width: 32, height: 28)
+        text.isVerticallyResizable = true
+        text.autoresizingMask = [.width]
+        text.textContainer?.widthTracksTextView = true
+        text.linkTextAttributes = [.foregroundColor: Theme.ink, .underlineStyle: NSUnderlineStyle.single.rawValue, .underlineColor: Theme.lineControl]
+        scroll.documentView = text
+        window.contentView = scroll
+        text.textStorage?.setAttributedString(GuideWindow.build())
+    }
+
+    func windowWillClose(_ notification: Notification) { GuideWindow.current = nil }
+
+    static func build() -> NSAttributedString {
+        let out = NSMutableAttributedString()
+        let para = NSMutableParagraphStyle(); para.lineSpacing = 3; para.paragraphSpacing = 8
+        let body: [NSAttributedString.Key: Any] = [.font: Fonts.sans(13), .foregroundColor: Theme.inkMuted, .paragraphStyle: para]
+        let strong: [NSAttributedString.Key: Any] = [.font: Fonts.sans(13, medium: true), .foregroundColor: Theme.ink, .paragraphStyle: para]
+        func heading(_ s: String) {
+            let p = NSMutableParagraphStyle(); p.paragraphSpacingBefore = 16; p.paragraphSpacing = 8
+            out.append(NSAttributedString(string: s.uppercased() + "\n", attributes: [.font: Fonts.mono(11), .foregroundColor: Theme.inkFaint, .kern: 0.5, .paragraphStyle: p]))
+        }
+        func line(_ lead: String, _ rest: String) {
+            if !lead.isEmpty { out.append(NSAttributedString(string: lead + " ", attributes: strong)) }
+            out.append(NSAttributedString(string: rest + "\n", attributes: body))
+        }
+        func keys(_ rows: [(String, String)]) {
+            let p = NSMutableParagraphStyle()
+            p.tabStops = [NSTextTab(textAlignment: .left, location: 120)]
+            p.headIndent = 120
+            p.lineSpacing = 2; p.paragraphSpacing = 5
+            for (k, what) in rows {
+                out.append(NSAttributedString(string: k + "\t", attributes: [.font: Fonts.mono(12), .foregroundColor: Theme.ink, .paragraphStyle: p]))
+                out.append(NSAttributedString(string: what + "\n", attributes: [.font: Fonts.sans(13), .foregroundColor: Theme.inkMuted, .paragraphStyle: p]))
+            }
+        }
+        let hot = HomeWindow.hotkeyText.map { prettyHotkey($0) } ?? "the hotkey"
+
+        let tp = NSMutableParagraphStyle(); tp.paragraphSpacing = 4
+        out.append(NSAttributedString(string: "SnapNote  ", attributes: [.font: Fonts.sans(22, medium: true), .foregroundColor: Theme.ink, .paragraphStyle: tp]))
+        out.append(NSAttributedString(string: "v" + appVersion + "\n", attributes: [.font: Fonts.mono(12), .foregroundColor: Theme.inkMuted, .paragraphStyle: tp]))
+        out.append(NSAttributedString(string: "A friendlier snipping tool for talking to AI chats. Snap it, mark it, share it with AI or save it.\n",
+                                      attributes: [.font: Fonts.sans(14), .foregroundColor: Theme.inkMuted, .paragraphStyle: para]))
+
+        heading("What it does")
+        line("Captures part of the screen", "from anywhere with \(hot), from the menu bar icon, or with Capture in this app's window.")
+        line("Lets you mark it up:", "highlights and arrows, each with a numbered comment bubble, plus an optional question for the whole picture.")
+        line("Pastes it all into any AI chat with one ⌘V:", "the marked-up picture first, then your question and a numbered list of your comments. Claude, ChatGPT, Gemini or any chat box.")
+        line("Or saves it", "as a PNG plus a .txt note in Pictures/SnapNote. Everything stays on your Mac.")
+
+        heading("How to use it")
+        line("1. Capture.", "Press \(hot) anywhere, or click Capture. The screen freezes: drag to select an area, Return for the whole screen, Esc to cancel.")
+        line("2. Highlight.", "Drag on the picture to draw a highlight, then type a comment in its bubble. Return finishes it; Shift+Return adds a line.")
+        line("3. Point.", "Choose Arrow to draw an arrow with its own bubble. Pull its middle node to curve it, or an end node for a double bend.")
+        line("4. Ask.", "Type your overall question in the box at the bottom (optional). The dots pick the colour.")
+        line("5. Share.", "Copy for chat, then click into your AI chat and press ⌘V once. Or Copy image only, or Save.")
+
+        heading("Shortcuts")
+        keys([
+            (hot, "Capture (anywhere)"),
+            ("Return", "Whole screen (while selecting); finish a comment"),
+            ("Esc", "Cancel"),
+            ("⌘Return", "Copy for chat"),
+            ("⌘⇧C", "Copy image only"),
+            ("⌘S", "Save as PNG + note"),
+            ("⌘Z", "Undo the last mark"),
+        ])
+
+        heading("Good to know")
+        line("One ⌘V pastes both", "after you allow SnapNote under System Settings › Privacy & Security › Accessibility. Without it, the picture and text go on the clipboard together.")
+        line("Click a bubble", "to edit it, drag it to move it, or click its × to remove the mark.")
+        line("Put note inside the image", "writes your question as a caption under the picture, so a plain paste carries everything.")
+        line("Recent snips", "in the SnapNote window are your last copies and saves; click one to preview it. Settings has the main switches.")
+
+        heading("About")
+        line("SnapNote \(appVersion).", "Free and open source under the MIT licence. Updates come from GitHub Releases: Settings › Check for updates.")
+        out.append(NSAttributedString(string: "Source code: ", attributes: strong))
+        var link = body
+        link[.link] = URL(string: "https://github.com/Srivar-Burla/SnapNote")!
+        out.append(NSAttributedString(string: "github.com/Srivar-Burla/SnapNote\n", attributes: link))
+        return out
+    }
 }
 
 // Settings card: the main switches (they apply at once), the settings file, and updates.
@@ -3938,6 +4071,13 @@ final class AppController: NSObject, NSApplicationDelegate {
         let appItem = NSMenuItem()
         main.addItem(appItem)
         let appMenu = NSMenu()
+        let about = NSMenuItem(title: "About SnapNote", action: #selector(openGuide), keyEquivalent: "")
+        about.target = self
+        appMenu.addItem(about)
+        let help = NSMenuItem(title: "How to Use SnapNote", action: #selector(openGuide), keyEquivalent: "?")
+        help.target = self
+        appMenu.addItem(help)
+        appMenu.addItem(NSMenuItem.separator())
         appMenu.addItem(withTitle: "Close Window", action: #selector(NSWindow.performClose(_:)), keyEquivalent: "w")
         appMenu.addItem(withTitle: "Quit SnapNote", action: #selector(NSApplication.terminate(_:)), keyEquivalent: "q")
         appItem.submenu = appMenu
@@ -3964,7 +4104,7 @@ final class AppController: NSObject, NSApplicationDelegate {
         cap.target = self
         m.addItem(cap)
         m.addItem(NSMenuItem.separator())
-        for (title, sel) in [("Open saved notes", #selector(openSaved)), ("Edit settings", #selector(editSettings)), ("Open SnapNote folder", #selector(openFolder))] {
+        for (title, sel) in [("Open saved notes", #selector(openSaved)), ("Edit settings", #selector(editSettings)), ("Open SnapNote folder", #selector(openFolder)), ("About & how to use", #selector(openGuide))] {
             let it = NSMenuItem(title: title, action: sel, keyEquivalent: "")
             it.target = self
             m.addItem(it)
@@ -4030,6 +4170,7 @@ final class AppController: NSObject, NSApplicationDelegate {
         try? p.run()
     }
     @objc func openHome() { HomeWindow.open() }
+    @objc func openGuide() { GuideWindow.open() }
     @objc func updateMenu() {
         if let r = Updater.available { UpdateWindow.open(r) } else { Updater.check(manual: true) }
     }
