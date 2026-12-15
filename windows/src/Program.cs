@@ -12,7 +12,7 @@ namespace SnapNote
 {
     static class Program
     {
-        public const string Version = "0.9";
+        public const string Version = "0.9.1";
         public static Settings Cfg;
         public static string Dir;
 
