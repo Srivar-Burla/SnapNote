@@ -19,6 +19,6 @@ Do not mark it as a pre-release or draft: the apps only read the release GitHub 
 ## Notes
 
 - A release for one platform still updates both, because both read the same tag. If only the Mac changed, Windows simply rebuilds the same code, which is harmless.
-- On a Mac, every rebuild counts as a new app to macOS, so people allow Screen Recording (and Accessibility) again after updating. The update card and the after-update message say so.
+- On a Mac, setup signs SnapNote with a self-signed certificate it makes once on that Mac ("SnapNote Local Signing"), so Screen Recording and Accessibility survive updates. Only the first certificate-signed build (0.9, or the first build on a new Mac) asks again. If the certificate can't be used, setup falls back to ad-hoc signing and macOS asks after every update.
 - `update.log` in each SnapNote folder records every check that failed and every install step.
 - Versions before 0.4 have no updater. Update those once by hand (download the repository, copy the `windows/` or `mac/` files over the old ones, run setup again).

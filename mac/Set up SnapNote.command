@@ -31,6 +31,9 @@ pkill -x SnapNote >/dev/null 2>&1
 
 ARCH="$(uname -m)"
 APP="$DIR/SnapNote.app"
+# The signature requirement of the copy being replaced. macOS keeps Screen Recording and Accessibility
+# for a new build only when its requirement is the same (certificate-signed builds; never ad-hoc ones).
+OLD_REQ="$(codesign -d -r- "$APP" 2>/dev/null | grep '^designated')"
 rm -rf "$APP"
 mkdir -p "$APP/Contents/MacOS" "$APP/Contents/Resources" || fail "Could not create SnapNote.app here."
 
@@ -66,8 +69,8 @@ cat > "$APP/Contents/Info.plist" <<'PLIST'
   <key>CFBundleName</key><string>SnapNote</string>
   <key>CFBundleDisplayName</key><string>SnapNote</string>
   <key>CFBundleIdentifier</key><string>local.linework.snapnote</string>
-  <key>CFBundleVersion</key><string>0.8</string>
-  <key>CFBundleShortVersionString</key><string>0.8</string>
+  <key>CFBundleVersion</key><string>0.9</string>
+  <key>CFBundleShortVersionString</key><string>0.9</string>
   <key>CFBundlePackageType</key><string>APPL</string>
   <key>CFBundleExecutable</key><string>SnapNote</string>
   <key>CFBundleIconFile</key><string>AppIcon</string>
@@ -78,12 +81,55 @@ cat > "$APP/Contents/Info.plist" <<'PLIST'
 </plist>
 PLIST
 
-# Sign it for this Mac only, so macOS remembers the Screen Recording and Accessibility permissions.
-codesign --force --sign - --identifier local.linework.snapnote "$APP" >/dev/null 2>&1 || echo "(Signing skipped; the app still runs.)"
-# A rebuilt app counts as a new app to macOS, so an old Screen Recording or Accessibility entry for SnapNote
-# no longer matches it (that shows up as a black capture). Clear SnapNote's own entries so macOS asks afresh.
-tccutil reset ScreenCapture local.linework.snapnote >/dev/null 2>&1
-tccutil reset Accessibility local.linework.snapnote >/dev/null 2>&1
+# Signature. With the SnapNote signing certificate (made once by "Make SnapNote signing
+# certificate.command", free, stays on this Mac) every build carries the same signature, so macOS
+# keeps Screen Recording and Accessibility across updates. Without it: an ad-hoc signature, and
+# macOS treats each rebuild as a new app. SNAPNOTE_ADHOC=1 forces ad-hoc signing.
+# Only this certificate is ever used: never the old "snapnote-signing" keychain from SnapNote 0.2.
+SIGN_DIR="$HOME/Library/Application Support/SnapNote/signing"
+SIGN_KC="$SIGN_DIR/snapnote-local.keychain-db"
+SIGN_NAME="SnapNote Local Signing"
+SIGNED=""
+if [ -z "$SNAPNOTE_ADHOC" ] && [ ! -f "$SIGN_KC" ] && [ -f "$DIR/Make SnapNote signing certificate.command" ]; then
+  echo "Making the SnapNote signing certificate (one time, no prompts) ..."
+  /bin/bash "$DIR/Make SnapNote signing certificate.command" >/dev/null 2>&1 || echo "(Couldn't make it; using an ad-hoc signature.)"
+fi
+if [ -z "$SNAPNOTE_ADHOC" ] && [ -f "$SIGN_KC" ] && [ -f "$SIGN_DIR/keychain-password" ] \
+   && security unlock-keychain -p "$(cat "$SIGN_DIR/keychain-password")" "$SIGN_KC" 2>/dev/null; then
+  # codesign only finds identities in keychains on the search list, so the SnapNote keychain
+  # joins the list just for the moment of signing, and the list is put back right after.
+  KC_LIST=()
+  while IFS= read -r line; do
+    line="${line#"${line%%[![:space:]]*}"}"; line="${line#\"}"; line="${line%\"}"
+    [ -n "$line" ] && [ "$line" != "$SIGN_KC" ] && KC_LIST+=("$line")
+  done < <(security list-keychains -d user)
+  restore_kc() { security list-keychains -d user -s "${KC_LIST[@]}"; security lock-keychain "$SIGN_KC" 2>/dev/null; }
+  trap restore_kc EXIT
+  security list-keychains -d user -s "${KC_LIST[@]}" "$SIGN_KC"
+  if codesign --force --keychain "$SIGN_KC" --sign "$SIGN_NAME" \
+       --identifier local.linework.snapnote "$APP" >/dev/null 2>&1; then
+    SIGNED="$SIGN_NAME"
+  else
+    echo "(The SnapNote certificate could not sign; using an ad-hoc signature instead.)"
+  fi
+  restore_kc
+  trap - EXIT
+fi
+if [ -z "$SIGNED" ]; then
+  codesign --force --sign - --identifier local.linework.snapnote "$APP" >/dev/null 2>&1 || echo "(Signing skipped; the app still runs.)"
+  SIGNED="ad-hoc"
+fi
+echo "Signed: $SIGNED"
+# A switch of signature (ad-hoc builds, or the first build with the certificate) leaves macOS holding
+# entries for an app that no longer exists: the switch looks on but doesn't count. Clear SnapNote's own
+# entries then, so macOS asks afresh. Between two builds with the same certificate they are kept.
+NEW_REQ="$(codesign -d -r- "$APP" 2>/dev/null | grep '^designated')"
+KEPT=""
+[ "$SIGNED" != "ad-hoc" ] && [ -n "$NEW_REQ" ] && [ "$NEW_REQ" = "$OLD_REQ" ] && KEPT=1
+if [ -z "$KEPT" ]; then
+  tccutil reset ScreenCapture local.linework.snapnote >/dev/null 2>&1
+  tccutil reset Accessibility local.linework.snapnote >/dev/null 2>&1
+fi
 # Remove window state saved by older builds; it was encrypted with a Keychain key and made macOS ask for the
 # Keychain password after each rebuild. SnapNote 0.3 and later save no window state.
 rm -rf "$HOME/Library/Saved Application State/local.linework.snapnote.savedState" 2>/dev/null
@@ -97,8 +143,12 @@ echo "Setup finished. Opening SnapNote ..."
 open "$APP"
 echo
 echo "SnapNote lives in the menu bar (crop-marks icon). Press Control+Shift+S to capture."
-echo "The first time, macOS asks to allow Screen Recording: allow it, then quit SnapNote"
-echo "from its menu bar icon and open SnapNote.app again. README.md has the full checklist."
+if [ -n "$KEPT" ]; then
+  echo "Screen Recording and Accessibility carry over from the previous build."
+else
+  echo "macOS asks to allow Screen Recording once: allow it, then click Restart SnapNote"
+  echo "in the SnapNote window. README.md has the full checklist."
+fi
 echo
 pause "Press any key to close."
 echo

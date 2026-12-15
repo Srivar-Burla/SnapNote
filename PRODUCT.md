@@ -18,7 +18,7 @@ The user is anyone who gives visual feedback to an AI chat (Claude, ChatGPT, Gem
 
 **Arrows you shape, not just straight lines.** Arrows have three nodes. Pulling the middle node curves the arrow, and pulling an end node gives a double bend, so an arrow can reach around other content to the thing it points at.
 
-**No-install builds on both platforms.** On Windows, SnapNote is C# WinForms compiled by `setup.bat` with the C# compiler that already ships with Windows. Nothing is downloaded or installed. The cost is being limited to an old C# language version. On a Mac it is a single AppKit Swift file built by a setup script with Apple's free Command Line Tools, ad-hoc signed for that machine. No Xcode project and no developer ID. The cost is that macOS treats each rebuild as a new app, which caused most of the Mac bugs in the build log: lost Screen Recording permission, repeated Keychain prompts, and having to allow permissions again after an update.
+**No-install builds on both platforms.** On Windows, SnapNote is C# WinForms compiled by `setup.bat` with the C# compiler that already ships with Windows. Nothing is downloaded or installed. The cost is being limited to an old C# language version. On a Mac it is a single AppKit Swift file built by a setup script with Apple's free Command Line Tools, ad-hoc signed for that machine. No Xcode project and no developer ID. The cost is that macOS treats each rebuild as a new app, which caused most of the Mac bugs in the build log: lost Screen Recording permission, repeated Keychain prompts, and having to allow permissions again after an update. Since 0.9 setup signs with a self-signed certificate made once on the Mac and kept in its own keychain off the search list, so every build has the same signature and permissions survive updates, still without a paid developer ID.
 
 **Platform conventions over consistency.** The Windows app lives in the tray with Win+Shift+C (Win+Shift+A was taken); the Mac app lives in the menu bar with Control+Shift+S because Command+Shift+3, 4 and 5 belong to macOS. The Mac menu bar keeps a one-colour template icon as macOS expects, while the full logo appears in the editor and toasts.
 
@@ -49,6 +49,7 @@ The original red selection rectangle and single note box were replaced by design
 - [x] Snip previews and update notices (0.5)
 - [x] Capture starts with nothing selected (0.6)
 - [x] Screen Recording asked once per run on macOS (0.7)
+- [x] Permissions survive updates on macOS: stable self-signed certificate (0.9)
 - [x] "Put notes inside the image" switch off keeps comment bubbles out of the pasted image (0.8)
 - [ ] Confirm markup, copy and save end to end on a Mac
 - [ ] Start at login on the Mac without a manual Login Items step
