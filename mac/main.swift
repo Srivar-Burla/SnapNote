@@ -2884,7 +2884,7 @@ final class PreviewWindow: NSObject, NSWindowDelegate {
         next = LWButton("", kind: .ghost)
         copy = LWButton("Copy", kind: .primary)
         markUp = LWButton("Mark up", kind: .secondary)
-        showIn = LWButton("Show in Finder", kind: .ghost)
+        showIn = LWButton(FileScoutBridge.appURL != nil ? "Show in File Scout" : "Show in Finder", kind: .ghost)
         delete = LWButton("Move to Trash", kind: .ghost)
         super.init()
         window.isRestorable = false
@@ -2951,7 +2951,8 @@ final class PreviewWindow: NSObject, NSWindowDelegate {
         markUp.action = { [weak self] in self?.doMarkUp() }
         showIn.action = { [weak self] in
             guard let s = self, s.index < s.paths.count else { return }
-            NSWorkspace.shared.activateFileViewerSelecting([s.paths[s.index]])
+            let u = s.paths[s.index]
+            if !FileScoutBridge.reveal(u) { NSWorkspace.shared.activateFileViewerSelecting([u]) }
         }
         delete.action = { [weak self] in self?.doDelete() }
 
@@ -3360,7 +3361,7 @@ final class HomeWindow: NSObject, NSWindowDelegate {
         updateChip.action = { if let r = Updater.available { UpdateWindow.open(r) } }
         openFolder.action = {
             try? FileManager.default.createDirectory(at: s.saveDir, withIntermediateDirectories: true)
-            NSWorkspace.shared.open(s.saveDir)
+            if !FileScoutBridge.reveal(s.saveDir) { NSWorkspace.shared.open(s.saveDir) }
         }
         allow.action = { [weak self] in
             if ScreenAccess.asked { ScreenAccess.openSettings() } else { ScreenAccess.request() }
@@ -3581,7 +3582,7 @@ final class SettingsWindow: NSObject, NSWindowDelegate {
         }
         openFolder.action = {
             try? FileManager.default.createDirectory(at: s.saveDir, withIntermediateDirectories: true)
-            NSWorkspace.shared.open(s.saveDir)
+            if !FileScoutBridge.reveal(s.saveDir) { NSWorkspace.shared.open(s.saveDir) }
         }
         updateBtn.action = { [weak self] in
             if let r = Updater.available { UpdateWindow.open(r) }
@@ -4020,7 +4021,7 @@ final class AppController: NSObject, NSApplicationDelegate {
     }
     @objc func openSaved() {
         try? FileManager.default.createDirectory(at: settings.saveDir, withIntermediateDirectories: true)
-        NSWorkspace.shared.open(settings.saveDir)
+        if !FileScoutBridge.reveal(settings.saveDir) { NSWorkspace.shared.open(settings.saveDir) }
     }
     @objc func editSettings() {
         let p = Process()
@@ -4032,7 +4033,7 @@ final class AppController: NSObject, NSApplicationDelegate {
     @objc func updateMenu() {
         if let r = Updater.available { UpdateWindow.open(r) } else { Updater.check(manual: true) }
     }
-    @objc func openFolder() { NSWorkspace.shared.open(folder) }
+    @objc func openFolder() { if !FileScoutBridge.reveal(folder) { NSWorkspace.shared.open(folder) } }
     @objc func quit() { SmartPaste.disarm(); NSApp.terminate(nil) }
 
     static func menuIcon() -> NSImage { return menuIcon(bubble: 1, tick: false) }
@@ -4222,3 +4223,83 @@ let application = NSApplication.shared
 let controller = AppController()
 application.delegate = controller
 application.run()
+
+// MARK: - File Scout instead of Finder
+
+/// Use File Scout instead of Finder, when it is installed (see FileScout/INTEGRATION.md).
+/// Copied as is from FileScout/integration/FileScoutBridge.swift (SnapNote builds from this one file).
+///
+///     if !FileScoutBridge.reveal(url) { NSWorkspace.shared.activateFileViewerSelecting([url]) }
+///
+/// File Scout is used only when File Scout 0.9 or later is installed and its
+/// "Use for my other apps" switch is on; otherwise the calls return false/nil and
+/// the app does what it did before.
+enum FileScoutBridge {
+    static let bundleID = "local.linework.filescout"
+
+    static var appURL: URL? {
+        if ProcessInfo.processInfo.environment["FILESCOUT_OFF"] != nil { return nil }
+        let home = FileManager.default.homeDirectoryForCurrentUser
+        let candidates = [
+            home.appendingPathComponent("Applications/File Scout/File Scout.app"),
+            URL(fileURLWithPath: "/Applications/File Scout/File Scout.app"),
+            home.appendingPathComponent("Applications/File Scout.app"),
+            URL(fileURLWithPath: "/Applications/File Scout.app"),
+        ]
+        guard let app = candidates.first(where: { isNewEnough($0) }) else { return nil }
+        let on = UserDefaults(suiteName: bundleID)?.object(forKey: "ServeOtherApps") as? Bool ?? true
+        return on ? app : nil
+    }
+
+    private static func isNewEnough(_ app: URL) -> Bool {
+        guard let b = Bundle(url: app), b.bundleIdentifier == bundleID,
+              let v = b.infoDictionary?["CFBundleShortVersionString"] as? String else { return false }
+        let n = v.split(separator: ".").map { Int($0) ?? 0 } + [0, 0, 0]
+        return (n[0], n[1], n[2]) >= (0, 9, 0)
+    }
+
+    /// Opens a folder, or a file's folder with the file selected, in File Scout.
+    /// Returns false when File Scout can't be used, so the caller uses Finder.
+    @discardableResult
+    static func reveal(_ url: URL) -> Bool {
+        guard let app = appURL, FileManager.default.fileExists(atPath: url.path) else { return false }
+        let cfg = NSWorkspace.OpenConfiguration()
+        cfg.activates = true
+        NSWorkspace.shared.open([url], withApplicationAt: app, configuration: cfg, completionHandler: nil)
+        return true
+    }
+
+    /// Asks for files in a File Scout window. kind: "file", "files", "folder" or "save".
+    /// Calls back on the main queue with the paths, [] when cancelled, or nil when File
+    /// Scout can't be used (then show NSOpenPanel / NSSavePanel instead).
+    static func pick(_ kind: String, from appName: String, start: URL? = nil, types: [String] = [],
+                     name: String = "", done: @escaping ([URL]?) -> Void) {
+        guard let app = appURL else { done(nil); return }
+        let dir = FileManager.default.temporaryDirectory.appendingPathComponent("filescout-pick-\(UUID().uuidString)")
+        try? FileManager.default.createDirectory(at: dir, withIntermediateDirectories: true)
+        let reply = dir.appendingPathComponent("reply.json")
+        var args = ["-n", "-W", "-a", app.path, "--args", "--pick", kind, "--reply", reply.path, "--from", appName]
+        if let s = start { args += ["--start", s.path] }
+        if !types.isEmpty { args += ["--types", types.joined(separator: ",")] }
+        if !name.isEmpty { args += ["--name", name] }
+        DispatchQueue.global(qos: .userInitiated).async {
+            let p = Process()
+            p.executableURL = URL(fileURLWithPath: "/usr/bin/open")
+            p.arguments = args
+            var result: [URL]? = nil
+            if (try? p.run()) != nil {
+                p.waitUntilExit()
+                if p.terminationStatus == 0 {
+                    result = []
+                    if let d = try? Data(contentsOf: reply),
+                       let j = try? JSONSerialization.jsonObject(with: d) as? [String: Any],
+                       j["ok"] as? Bool == true, let paths = j["paths"] as? [String] {
+                        result = paths.map { URL(fileURLWithPath: $0) }
+                    }
+                }
+            }
+            try? FileManager.default.removeItem(at: dir)
+            DispatchQueue.main.async { done(result) }
+        }
+    }
+}
