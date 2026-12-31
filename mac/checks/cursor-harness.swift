@@ -86,11 +86,11 @@ final class CursorCheck {
     }
 
     func step() {
-        if i >= points.count { 
+        if i >= points.count {
             let ok = bad == 0 && noKeys == 0
             say("\(ok ? "PASS" : "FAIL"): of \(points.count) places, \(bad) without the crosshair and \(noKeys) without the keyboard")
             finish(ok ? 0 : 1)
-         }
+        }
         let p = points[i]
         move(p)
         DispatchQueue.main.asyncAfter(deadline: .now() + 0.35) {

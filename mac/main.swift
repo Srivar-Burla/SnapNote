@@ -2146,6 +2146,7 @@ final class OverlayWindow: NSWindow {
 // before the capture active again, even though the overlay covers everything. An inactive app's pointer is
 // ignored, so the crosshair turned into an arrow and stayed one, and Return and Esc went to the other app.
 // So: take active status back when it is lost, and let SnapNote set the pointer while it is inactive.
+// Only while the pointer is on the overlay's own screen: a second display stays free to use.
 final class OverlayFocus {
     private weak var window: NSWindow?
     private var observer: NSObjectProtocol?
@@ -2160,18 +2161,28 @@ final class OverlayFocus {
         }
         // The other app may set its own pointer while ours is standing still, so keep setting the crosshair.
         // This also retries if macOS turned down the first attempt to become active.
-        var ticks = 0
+        var ticks = 0, wasHere = true
         let t = Timer(timeInterval: 0.05, repeats: true) { [weak self] _ in
-            NSCursor.crosshair.set()
+            guard let s = self else { return }
+            let here = s.pointerIsHere
+            if here { NSCursor.crosshair.set() } else if wasHere { NSCursor.arrow.set() }
+            wasHere = here
             ticks += 1
-            if ticks % 5 == 0 { self?.takeBack() }
+            if ticks % 5 == 0 { s.takeBack() }
         }
         RunLoop.main.add(t, forMode: .common)
         timer = t
     }
 
+    // Screen coordinates start at the bottom, and the very top row of a screen is y == maxY.
+    private var pointerIsHere: Bool {
+        guard let f = window?.frame else { return false }
+        let m = NSEvent.mouseLocation
+        return m.x >= f.minX && m.x < f.maxX && m.y > f.minY && m.y <= f.maxY
+    }
+
     private func takeBack() {
-        guard timer != nil, let w = window, w.isVisible, !NSApp.isActive || !w.isKeyWindow else { return }
+        guard timer != nil, let w = window, w.isVisible, pointerIsHere, !NSApp.isActive || !w.isKeyWindow else { return }
         NSApp.activate(ignoringOtherApps: true)
         w.makeKeyAndOrderFront(nil)
     }
