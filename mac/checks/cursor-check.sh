@@ -1,6 +1,6 @@
 #!/bin/bash
 # Checks that the crosshair stays on screen everywhere in the capture overlay, up to the top edge.
-#   bash mac/checks/cursor-check.sh [path to a main.swift] [asis|menubar|reassert]
+#   bash mac/checks/cursor-check.sh [path to a main.swift] [asis] [background] [background-inactive] [reactivate]
 # Builds in a temporary folder; the installed SnapNote is not touched. Leave the Mac alone while it runs.
 HERE="$(cd "$(dirname "$0")" && pwd)"
 SRC="${1:-$HERE/../main.swift}"
@@ -29,4 +29,13 @@ if ! build 2>"$T/err"; then
   done
   [ $ok = 1 ] || { grep error: "$T/err" | head -20; exit 2; }
 fi
-VARIANT="${2:-asis}" "$A/MacOS/CursorCheck"
+shift; [ $# -gt 0 ] || set -- asis
+worst=0
+for v in "$@"; do
+  echo; VARIANT="$v" "$A/MacOS/CursorCheck"; code=$?
+  [ $code -gt $worst ] && worst=$code
+  [ $code -ge 2 ] && break      # in use, stopped or timed out: leave the Mac alone
+  export IDLE_OK=1
+  sleep 1
+done
+exit $worst

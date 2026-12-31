@@ -6,6 +6,17 @@
 // stops as soon as somebody else moves the pointer, and always closes itself.
 
 func say(_ s: String) { print(s); fflush(stdout) }
+@_silgen_name("CGCursorIsVisible") func cursorIsVisibleC() -> Int32   // Swift hides this C function
+
+// Lets this process set the pointer while another app is active (WindowServer connection property).
+func allowBackgroundCursor() -> String {
+    typealias Main = @convention(c) () -> Int32
+    typealias SetProp = @convention(c) (Int32, Int32, CFString, CFTypeRef) -> Int32
+    let h = UnsafeMutableRawPointer(bitPattern: -2)   // RTLD_DEFAULT
+    guard let a = dlsym(h, "CGSMainConnectionID"), let b = dlsym(h, "CGSSetConnectionProperty") else { return "not available" }
+    let cid = unsafeBitCast(a, to: Main.self)()
+    return "result \(unsafeBitCast(b, to: SetProp.self)(cid, cid, "SetsCursorInBackground" as CFString, kCFBooleanTrue))"
+}
 
 final class CursorCheck {
     let variant = ProcessInfo.processInfo.environment["VARIANT"] ?? "asis"
@@ -15,6 +26,7 @@ final class CursorCheck {
     var screen = NSScreen.main ?? NSScreen.screens[0]
     var home = CGPoint.zero
     var bad = 0, i = 0
+    var start = Date()
 
     func at(_ p: CGPoint) -> CGPoint { return CGPoint(x: p.x, y: NSScreen.screens[0].frame.maxY - p.y) }
 
@@ -42,31 +54,46 @@ final class CursorCheck {
 
     func finish(_ code: Int32) {
         app.overlay?.orderOut(nil)
-        NSApp.presentationOptions = []
         CGWarpMouseCursorPosition(home)
         exit(code)
     }
 
     func run() {
         let any = CGEventType(rawValue: ~0)!
-        if CGEventSource.secondsSinceLastEventType(.combinedSessionState, eventType: any) < 60 { say("SKIPPED: the Mac is in use"); exit(3) }
+        // IDLE_OK is set by cursor-check.sh for the later runs of one series, which follow each other directly.
+        if ProcessInfo.processInfo.environment["IDLE_OK"] == nil, CGEventSource.secondsSinceLastEventType(.combinedSessionState, eventType: any) < 60 { say("SKIPPED: the Mac is in use"); exit(3) }
         DispatchQueue.main.asyncAfter(deadline: .now() + 40) { say("TIMED OUT"); self.finish(4) }
         Theme.load("system")
         home = at(NSEvent.mouseLocation)
         let f = screen.frame
         let top = NSScreen.screens[0].frame.maxY - f.maxY
         say("variant \(variant), macOS \(ProcessInfo.processInfo.operatingSystemVersionString), screen \(f), visible \(screen.visibleFrame), notch inset \(screen.safeAreaInsets.top)")
-        for (n, fx) in [("left", 0.12), ("centre", 0.5), ("right", 0.9)] {
-            for y in [300.0, 60, 30, 15, 5, 1, 0, 0, 5, 60] {
+        // Four seconds in the middle first, so losing the crosshair over time isn't mistaken for the top edge.
+        for k in 0..<12 {
+            points.append(CGPoint(x: f.minX + f.width * 0.4 + CGFloat(k % 2) * 40, y: top + f.height * 0.5))
+            labels.append("middle \(k)")
+        }
+        for (n, fx) in [("left", 0.12), ("centre", 0.5)] {
+            for y in [300.0, 60, 30, 15, 5, 1, 0, 60, 300] {
                 points.append(CGPoint(x: f.minX + f.width * CGFloat(fx), y: top + CGFloat(y)))
                 labels.append("\(n) y=\(Int(y))")
             }
         }
+        start = Date()
+        NSWorkspace.shared.notificationCenter.addObserver(forName: NSWorkspace.didActivateApplicationNotification, object: nil, queue: .main) { n in
+            let a = n.userInfo?[NSWorkspace.applicationUserInfoKey] as? NSRunningApplication
+            say(String(format: "  %.2f s: \(a?.localizedName ?? "?") became active", Date().timeIntervalSince(self.start)))
+        }
+        NotificationCenter.default.addObserver(forName: NSApplication.didResignActiveNotification, object: nil, queue: .main) { _ in
+            say(String(format: "  %.2f s: the check lost active status", Date().timeIntervalSince(self.start)))
+            if self.variant == "reactivate" { NSApp.activate(ignoringOtherApps: true); self.app.overlay?.makeKeyAndOrderFront(nil) }
+        }
+        if variant.hasPrefix("background") { say("background cursor: " + allowBackgroundCursor()) }
         let ctx = CGContext(data: nil, width: Int(f.width), height: Int(f.height), bitsPerComponent: 8, bytesPerRow: 0,
                             space: CGColorSpace(name: CGColorSpace.sRGB)!, bitmapInfo: CGImageAlphaInfo.premultipliedLast.rawValue)!
         ctx.setFillColor(CGColor(gray: 0.6, alpha: 1)); ctx.fill(CGRect(origin: .zero, size: f.size))
         app.showOverlay(ctx.makeImage()!, screen, [])
-        if variant == "menubar" { NSApp.presentationOptions = [.hideDock, .hideMenuBar] }
+        if variant == "background-inactive" { DispatchQueue.main.asyncAfter(deadline: .now() + 1.5) { NSApp.deactivate() } }
         DispatchQueue.main.asyncAfter(deadline: .now() + 0.8) {
             say("overlay frame \(self.app.overlay?.frame ?? .zero), app active \(NSApp.isActive), overlay key \(self.app.overlay?.isKeyWindow ?? false)")
             self.step()
@@ -83,10 +110,10 @@ final class CursorCheck {
                 say(self.i == 0 ? "BLOCKED: macOS did not let this check move the pointer (Accessibility)" : "STOPPED: the pointer was moved by somebody else (at \(now), expected \(p))")
                 self.finish(3)
             }
-            if self.variant == "reassert" { NSCursor.crosshair.set() }
+            if self.app.overlay == nil { say("STOPPED: the overlay was closed"); self.finish(3) }
             let c = self.name(NSCursor.currentSystem)
             if c != "crosshair" { self.bad += 1 }
-            say("\(self.labels[self.i]): system \(c), app \(self.name(NSCursor.current)), visible \(CGCursorIsVisible() != 0), active \(NSApp.isActive), on top \(self.topWindow(p))")
+            say("\(self.labels[self.i]): system \(c), app \(self.name(NSCursor.current)), visible \(cursorIsVisibleC() != 0), active \(NSApp.isActive), key \(self.app.overlay?.isKeyWindow ?? false), front \(NSWorkspace.shared.frontmostApplication?.localizedName ?? "?"), on top \(self.topWindow(p))")
             self.i += 1
             self.step()
         }
