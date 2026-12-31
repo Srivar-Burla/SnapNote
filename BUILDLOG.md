@@ -73,3 +73,7 @@ These entries were reconstructed on 14 December 2026 from the Claude Code build 
 ## Entry 13: About and how to use, 0.9.2 (15 December 2026)
 
 **I asked for a quick way to see what each app is, what it does and how to use it.** SnapNote had no About at all. Both versions now have an **About & how to use** card in the Linework style: what SnapNote is, what it does, five steps from capture to paste, the shortcuts (with the hotkey SnapNote actually got), a few things worth knowing, the version, the licence and a link to the source. It opens from **How to use** next to Settings in the SnapNote window, from the menu bar or tray menu, from SnapNote > About SnapNote on a Mac (⌘?), and with F1 in the Windows window.
+
+## Entry 14: The crosshair that vanished at the top edge, 0.9.3 (31 December 2026)
+
+**I noticed that the crosshair disappears when the pointer goes to the top of the Mac's screen.** A small test app running the real selection screen showed why: as the pointer reaches the menu bar strip, macOS makes the app that was in use before the capture active again, although the selection screen covers everything. macOS ignores the pointer of an inactive app, so the crosshair became an arrow and stayed one, and the overlay lost the keyboard too. Hiding the menu bar did not help. SnapNote now takes active status back whenever it loses it while you are selecting, and keeps its crosshair even during the switch. `mac/checks/cursor-check.sh` repeats the test.

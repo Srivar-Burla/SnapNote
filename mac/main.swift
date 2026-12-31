@@ -9,7 +9,7 @@ import ImageIO
 import ApplicationServices
 import ScreenCaptureKit
 
-let appVersion = "0.9.2"
+let appVersion = "0.9.3"
 let tagline = "Snap it, mark it, share it with AI or save it."
 
 // MARK: - Colours and fonts (Linework tokens)
@@ -2140,6 +2140,64 @@ final class OverlayWindow: NSWindow {
     override var isRestorable: Bool { get { return false } set {} }
 }
 
+// Keeps the crosshair (and the keyboard) with the overlay for as long as it is on screen.
+//
+// When the pointer reaches the menu bar strip at the top of the screen, macOS makes the app that was in use
+// before the capture active again, even though the overlay covers everything. An inactive app's pointer is
+// ignored, so the crosshair turned into an arrow and stayed one, and Return and Esc went to the other app.
+// So: take active status back when it is lost, and let SnapNote set the pointer while it is inactive.
+final class OverlayFocus {
+    private weak var window: NSWindow?
+    private var observer: NSObjectProtocol?
+    private var timer: Timer?
+
+    init(_ w: NSWindow) {
+        window = w
+        OverlayFocus.pointerWhileInactive(true)
+        observer = NotificationCenter.default.addObserver(forName: NSApplication.didResignActiveNotification, object: nil, queue: .main) { [weak self] _ in
+            // After the switch has finished; activating from inside the notification can be ignored.
+            DispatchQueue.main.async { self?.takeBack() }
+        }
+        // The other app may set its own pointer while ours is standing still, so keep setting the crosshair.
+        // This also retries if macOS turned down the first attempt to become active.
+        var ticks = 0
+        let t = Timer(timeInterval: 0.05, repeats: true) { [weak self] _ in
+            NSCursor.crosshair.set()
+            ticks += 1
+            if ticks % 5 == 0 { self?.takeBack() }
+        }
+        RunLoop.main.add(t, forMode: .common)
+        timer = t
+    }
+
+    private func takeBack() {
+        guard timer != nil, let w = window, w.isVisible, !NSApp.isActive || !w.isKeyWindow else { return }
+        NSApp.activate(ignoringOtherApps: true)
+        w.makeKeyAndOrderFront(nil)
+    }
+
+    func end() {
+        timer?.invalidate(); timer = nil
+        if let o = observer { NotificationCenter.default.removeObserver(o) }
+        observer = nil
+        NSCursor.arrow.set()
+        OverlayFocus.pointerWhileInactive(false)
+    }
+    deinit { end() }
+
+    // There is no public call for this. The two functions are looked up by name, so if a later macOS drops
+    // them nothing breaks: the crosshair then only depends on takeBack().
+    private static func pointerWhileInactive(_ on: Bool) {
+        typealias Connection = @convention(c) () -> Int32
+        typealias SetProperty = @convention(c) (Int32, Int32, CFString, CFTypeRef) -> Int32
+        let anyImage = UnsafeMutableRawPointer(bitPattern: -2)   // RTLD_DEFAULT
+        guard let c = dlsym(anyImage, "CGSMainConnectionID"), let p = dlsym(anyImage, "CGSSetConnectionProperty") else { return }
+        let id = unsafeBitCast(c, to: Connection.self)()
+        let value: CFBoolean = on ? kCFBooleanTrue : kCFBooleanFalse
+        _ = unsafeBitCast(p, to: SetProperty.self)(id, id, "SetsCursorInBackground" as CFString, value)
+    }
+}
+
 final class OverlayView: NSView {
     let shot: CGImage
     let wins: [CGRect]
@@ -2174,11 +2232,13 @@ final class OverlayView: NSView {
     var current: CGRect { return dragging ? sel : hover }
 
     override func mouseDown(with e: NSEvent) {
+        NSCursor.crosshair.set()
         mouseIsDown = true
         down = convert(e.locationInWindow, from: nil)
     }
 
     override func mouseDragged(with e: NSEvent) {
+        NSCursor.crosshair.set()
         let p = convert(e.locationInWindow, from: nil)
         if !dragging && (abs(p.x - down.x) > 3 || abs(p.y - down.y) > 3) { dragging = true }
         if dragging {
@@ -3981,6 +4041,7 @@ final class AppController: NSObject, NSApplicationDelegate {
     var status: NSStatusItem! = nil
     var hotkeyText: String? = nil
     var overlay: OverlayWindow? = nil
+    var overlayFocus: OverlayFocus? = nil
     var editor: Editor? = nil
     var capturing = false
 
@@ -4294,6 +4355,8 @@ final class AppController: NSObject, NSApplicationDelegate {
         w.collectionBehavior = [.canJoinAllSpaces, .fullScreenAuxiliary]
         let v = OverlayView(frame: CGRect(origin: .zero, size: screen.frame.size), shot: shot, wins: wins)
         v.done = { [weak self, weak w] r in
+            self?.overlayFocus?.end()
+            self?.overlayFocus = nil
             w?.orderOut(nil)
             self?.overlay = nil
             if r.width >= 2 && r.height >= 2 { self?.openEditor(shot, screen, r) } else { self?.backHome() }
@@ -4304,6 +4367,7 @@ final class AppController: NSObject, NSApplicationDelegate {
         NSApp.activate(ignoringOtherApps: true)
         w.makeKeyAndOrderFront(nil)
         w.makeFirstResponder(v)
+        overlayFocus = OverlayFocus(w)
     }
 
     // "Mark up" in a snip's preview: the editor opens with that image; copying or saving makes a new snip.
